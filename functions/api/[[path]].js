@@ -139,7 +139,11 @@ async function extractSessionUser(request) {
 }
 
 function isOperadorBlockedRoute(path, method) {
-  if (path.startsWith('/api/fiscal/') && path !== '/api/fiscal/cruce-compras-entradas') return true;
+  if (
+    path.startsWith('/api/fiscal/') &&
+    path !== '/api/fiscal/cruce-compras-entradas' &&
+    path !== '/api/fiscal/cruce-ventas-salidas'
+  ) return true;
   if (path.startsWith('/api/cruce/')) return true;
   if (path.startsWith('/api/islr/')) return true;
   if (path === '/api/tasas-bcv/diaria' || path === '/api/tasas-bcv/revalorizar-cierre') return true;
@@ -1958,6 +1962,159 @@ export async function onRequest(context) {
     }
 
     // ----------------------------------------------------
+    // BORRADORES / AVANCES GUARDADOS DE ENTRADAS Y SALIDAS
+    // ----------------------------------------------------
+    if (path === '/api/movimientos/borradores' && method === 'GET') {
+      await db.execute(`CREATE TABLE IF NOT EXISTS movimientos_borradores (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tipo TEXT NOT NULL,
+        subtipo TEXT,
+        numero_documento TEXT,
+        nro_control TEXT,
+        proveedor_id INTEGER,
+        proveedor_nombre TEXT,
+        libro_compras_id INTEGER,
+        libro_ventas_id INTEGER,
+        fecha TEXT,
+        fecha_factura TEXT,
+        tasa_bcv REAL,
+        moneda_operacion TEXT DEFAULT 'BS',
+        total_items INTEGER DEFAULT 0,
+        total_unidades REAL DEFAULT 0,
+        total_bs REAL DEFAULT 0,
+        total_usd REAL DEFAULT 0,
+        payload_json TEXT NOT NULL,
+        usuario_responsable TEXT,
+        actualizado_en TEXT DEFAULT (datetime('now', 'localtime')),
+        creado_en TEXT DEFAULT (datetime('now', 'localtime'))
+      )`);
+      const tipoFiltro = url.searchParams.get('tipo');
+      let sql = "SELECT * FROM movimientos_borradores WHERE 1=1";
+      const args = [];
+      if (tipoFiltro && ['ENTRADA_COMPRA', 'SALIDA_VENTA'].includes(tipoFiltro)) {
+        sql += " AND tipo = ?";
+        args.push(tipoFiltro);
+      }
+      sql += " ORDER BY actualizado_en DESC, id DESC LIMIT 50";
+      const res = await db.execute({ sql, args });
+      return jsonResponse({ borradores: res.rows || [] });
+    }
+
+    if (path === '/api/movimientos/borradores' && method === 'POST') {
+      await db.execute(`CREATE TABLE IF NOT EXISTS movimientos_borradores (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tipo TEXT NOT NULL,
+        subtipo TEXT,
+        numero_documento TEXT,
+        nro_control TEXT,
+        proveedor_id INTEGER,
+        proveedor_nombre TEXT,
+        libro_compras_id INTEGER,
+        libro_ventas_id INTEGER,
+        fecha TEXT,
+        fecha_factura TEXT,
+        tasa_bcv REAL,
+        moneda_operacion TEXT DEFAULT 'BS',
+        total_items INTEGER DEFAULT 0,
+        total_unidades REAL DEFAULT 0,
+        total_bs REAL DEFAULT 0,
+        total_usd REAL DEFAULT 0,
+        payload_json TEXT NOT NULL,
+        usuario_responsable TEXT,
+        actualizado_en TEXT DEFAULT (datetime('now', 'localtime')),
+        creado_en TEXT DEFAULT (datetime('now', 'localtime'))
+      )`);
+      const body = await request.json();
+      const tipo = String(body.tipo || '').toUpperCase();
+      if (!['ENTRADA_COMPRA', 'SALIDA_VENTA'].includes(tipo)) {
+        return jsonResponse({ error: 'Tipo de borrador inválido.' }, 400);
+      }
+
+      const subtipo = String(body.subtipo || (tipo === 'ENTRADA_COMPRA' ? 'COMPRA_NACIONAL' : 'VENTA')).trim();
+      const docNum = String(body.numero_documento || '').trim();
+      const nroCtrl = String(body.nro_control || '').trim();
+      const provId = body.proveedor_id ? parseInt(body.proveedor_id, 10) : null;
+      const provNombre = String(body.proveedor_nombre || '').trim();
+      const lcId = body.libro_compras_id ? parseInt(body.libro_compras_id, 10) : null;
+      const lvId = body.libro_ventas_id ? parseInt(body.libro_ventas_id, 10) : null;
+      const fecha = String(body.fecha || '').trim();
+      const fechaFac = String(body.fecha_factura || fecha || '').trim();
+      const tasaBcv = Number(body.tasa_bcv || 0);
+      const monedaOp = String(body.moneda_operacion || 'BS').toUpperCase();
+      const totalItems = Number(body.total_items || 0);
+      const totalUnidades = Number(body.total_unidades || 0);
+      const totalBs = Number(Number(body.total_bs || 0).toFixed(2));
+      const totalUsd = Number(Number(body.total_usd || 0).toFixed(2));
+      const usuarioResp = String(body.usuario_responsable || authUser?.usuario || 'TIENDA_DG67').trim();
+      const payloadJson = JSON.stringify(body.payload || {});
+
+      let targetId = body.id ? parseInt(body.id, 10) : null;
+      if (!targetId && tipo === 'ENTRADA_COMPRA' && lcId) {
+        const ex = await db.execute({
+          sql: "SELECT id FROM movimientos_borradores WHERE tipo = 'ENTRADA_COMPRA' AND libro_compras_id = ? LIMIT 1",
+          args: [lcId]
+        });
+        if (ex.rows.length > 0) targetId = Number(ex.rows[0].id);
+      } else if (!targetId && tipo === 'SALIDA_VENTA' && lvId && docNum) {
+        const ex = await db.execute({
+          sql: "SELECT id FROM movimientos_borradores WHERE tipo = 'SALIDA_VENTA' AND libro_ventas_id = ? AND UPPER(TRIM(numero_documento)) = UPPER(?) LIMIT 1",
+          args: [lvId, docNum]
+        });
+        if (ex.rows.length > 0) targetId = Number(ex.rows[0].id);
+      }
+
+      if (targetId) {
+        await db.execute({
+          sql: `UPDATE movimientos_borradores SET
+                  subtipo = ?, numero_documento = ?, nro_control = ?, proveedor_id = ?, proveedor_nombre = ?,
+                  libro_compras_id = ?, libro_ventas_id = ?, fecha = ?, fecha_factura = ?, tasa_bcv = ?,
+                  moneda_operacion = ?, total_items = ?, total_unidades = ?, total_bs = ?, total_usd = ?,
+                  payload_json = ?, usuario_responsable = ?, actualizado_en = datetime('now', 'localtime')
+                WHERE id = ?`,
+          args: [
+            subtipo, docNum, nroCtrl, provId, provNombre,
+            lcId, lvId, fecha, fechaFac, tasaBcv,
+            monedaOp, totalItems, totalUnidades, totalBs, totalUsd,
+            payloadJson, usuarioResp, targetId
+          ]
+        });
+        return jsonResponse({
+          success: true,
+          id: targetId,
+          updated: true,
+          message: 'Avance actualizado y guardado en la nube.'
+        });
+      }
+
+      const ins = await db.execute({
+        sql: `INSERT INTO movimientos_borradores (
+                tipo, subtipo, numero_documento, nro_control, proveedor_id, proveedor_nombre,
+                libro_compras_id, libro_ventas_id, fecha, fecha_factura, tasa_bcv, moneda_operacion,
+                total_items, total_unidades, total_bs, total_usd, payload_json, usuario_responsable,
+                actualizado_en, creado_en
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`,
+        args: [
+          tipo, subtipo, docNum, nroCtrl, provId, provNombre,
+          lcId, lvId, fecha, fechaFac, tasaBcv, monedaOp,
+          totalItems, totalUnidades, totalBs, totalUsd, payloadJson, usuarioResp
+        ]
+      });
+      return jsonResponse({
+        success: true,
+        id: Number(ins.lastInsertRowid),
+        updated: false,
+        message: 'Avance guardado en la nube. Puede retomarlo cuando desee.'
+      });
+    }
+
+    if (path.startsWith('/api/movimientos/borradores/') && method === 'DELETE') {
+      const borradorId = parseInt(path.split('/').pop(), 10);
+      if (!borradorId) return jsonResponse({ error: 'ID de borrador inválido.' }, 400);
+      await db.execute({ sql: "DELETE FROM movimientos_borradores WHERE id = ?", args: [borradorId] });
+      return jsonResponse({ success: true, deleted: borradorId });
+    }
+
+    // ----------------------------------------------------
     // REGISTRAR MOVIMIENTO (DG67: SALIDAS / ENTRADAS CON TRAZABILIDAD Y CRUCE)
     // ----------------------------------------------------
     if (path === '/api/movimientos' && method === 'POST') {
@@ -2429,6 +2586,24 @@ export async function onRequest(context) {
           resultadoCruce = { estatus: 'CONCILIADO', libro_compras_id: lcId };
         }
       }
+
+      // Limpiar borrador en progreso si se registró desde un avance guardado o coincide con la factura vinculada
+      try {
+        const borradorId = body.borrador_id ? parseInt(body.borrador_id, 10) : null;
+        if (borradorId) {
+          await db.execute({ sql: "DELETE FROM movimientos_borradores WHERE id = ?", args: [borradorId] });
+        } else if (tipo === 'ENTRADA_COMPRA' && (resolvedLcId || body.libro_compras_id)) {
+          await db.execute({
+            sql: "DELETE FROM movimientos_borradores WHERE tipo = 'ENTRADA_COMPRA' AND libro_compras_id = ?",
+            args: [parseInt(resolvedLcId || body.libro_compras_id, 10)]
+          });
+        } else if (tipo === 'SALIDA_VENTA' && (resolvedLvId || body.libro_ventas_id) && docClean) {
+          await db.execute({
+            sql: "DELETE FROM movimientos_borradores WHERE tipo = 'SALIDA_VENTA' AND libro_ventas_id = ? AND UPPER(TRIM(numero_documento)) = UPPER(?)",
+            args: [parseInt(resolvedLvId || body.libro_ventas_id, 10), docClean]
+          });
+        }
+      } catch (_e) { /* tabla opcional */ }
 
       return jsonResponse({
         success: true,

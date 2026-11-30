@@ -20,7 +20,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261127_v1">
+  <link rel="stylesheet" href="style.css?v=20261130_v1">
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script>
@@ -1089,7 +1089,22 @@
             </div>
           </div>
 
+          <!-- PANEL DE AVANCES / BORRADORES GUARDADOS (ENTRADAS) — Oculto si está vacío -->
+          <div id="panel-borradores-entrada" class="borradores-panel" style="display: none;"></div>
+
           <div class="form-container">
+            <!-- Banner de Borrador / Avance en Edición -->
+            <div id="banner-borrador-entrada-activo" class="borrador-activo-banner" style="display: none;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:1.1rem;">📝</span>
+                <div>
+                  <strong id="banner-borrador-entrada-title" style="color:#0369a1; font-size:0.84rem;">Editando Avance Guardado</strong>
+                  <div id="banner-borrador-entrada-sub" style="font-size:0.75rem; color:#475569;">Los cambios que guarde con "Guardar Avance" actualizarán este borrador sin afectar el stock todavía.</div>
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" onclick="resetForm('form-entrada')" style="font-size:0.75rem;">✕ Iniciar Nuevo</button>
+            </div>
+
             <!-- Banner Informativo de Vinculación Activa con Libro de Compras -->
             <div id="banner-entrada-vinculada-lc" style="display:none; margin-bottom:14px; background:#f0fdf4; border:2px solid #16a34a; border-radius:8px; padding:10px 14px;">
               <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
@@ -1105,6 +1120,7 @@
 
             <form id="form-entrada" class="movement-form">
               <input type="hidden" id="ent-libro-compra-id" value="">
+              <input type="hidden" id="ent-borrador-id" value="">
               <!-- Document Header -->
               <div class="form-section">
                 <div
@@ -1254,13 +1270,13 @@
                   <table class="items-entry-table" id="table-items-entrada">
                     <thead>
                       <tr>
-                        <th style="width: 28%;">Producto / Repuesto</th>
-                        <th style="width: 9%;" class="text-right">Cant.</th>
-                        <th style="width: 14%;" class="text-right">Costo Unit. (Bs.)</th>
-                        <th style="width: 13%;" class="text-right">Costo Unit. ($)</th>
-                        <th style="width: 15%;" class="text-right">Base Imponible (Bs / $)</th>
-                        <th style="width: 11%;" class="text-right">IVA 16% (Bs / $)</th>
-                        <th style="width: 14%;" class="text-right">Total Línea (Bs / $)</th>
+                        <th style="width: 30%;">Buscar Código / Producto</th>
+                        <th style="width: 8%;" class="text-right">Cant.</th>
+                        <th style="width: 13%;" class="text-right">Costo Unit. (Bs.)</th>
+                        <th style="width: 12%;" class="text-right">Costo Unit. ($)</th>
+                        <th style="width: 14%;" class="text-right">Base Imponible (Bs / $)</th>
+                        <th style="width: 10%;" class="text-right">IVA 16% (Bs / $)</th>
+                        <th style="width: 13%;" class="text-right">Total Línea (Bs / $)</th>
                         <th style="width: 4%;"></th>
                       </tr>
                     </thead>
@@ -1295,6 +1311,14 @@
               <div class="form-actions">
                 <button type="button" class="btn btn-secondary" onclick="resetForm('form-entrada')">Limpiar
                   Formulario</button>
+                <button type="button" class="btn btn-save-draft" id="btn-guardar-borrador-entrada" onclick="guardarBorradorMovimiento('ENTRADA_COMPRA')" title="Guarda su progreso parcial en la nube para continuar después sin afectar el inventario">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                    <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                    <polyline points="7 3 7 8 15 8"></polyline>
+                  </svg>
+                  Guardar Avance
+                </button>
                 <button type="submit" class="btn btn-emerald btn-lg" id="btn-submit-entrada">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                     <polyline points="20 6 9 17 4 12"></polyline>
@@ -1315,9 +1339,159 @@
             </div>
           </div>
 
+          <!-- PANEL INTERACTIVO DEDICADO: FACTURAS PENDIENTES POR DAR SALIDA (REPORTES Z VS SALIDAS DE ALMACÉN) -->
+          <div id="panel-conciliacion-salidas" class="panel-card" style="margin-bottom: 18px; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff; padding: 16px 18px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; border-bottom: 1px solid #f1f5f9; padding-bottom: 12px;">
+              <div>
+                <h3 id="panel-salidas-titulo" style="margin: 0; color: #0f172a; font-size: 0.98rem; font-weight: 800; display: flex; align-items: center; gap: 8px;">
+                  📋 Facturas de Venta Pendientes por Dar Salida (Reportes Z vs Almacén)
+                </h3>
+                <p id="panel-salidas-subtitulo" style="margin: 3px 0 0; font-size: 0.77rem; color: #64748b;">
+                  Seleccione una factura pendiente del mes para precargar su fecha, correlativo y Reporte Z, y detallar los repuestos despachados.
+                </p>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="cruce-salidas-filtro-buscar" class="form-control" placeholder="🔍 Buscar factura, fecha o Z..." oninput="filtrarTablaCruceSalidas()" style="width: 205px; font-size: 0.8rem; padding: 5px 10px;">
+                <label style="font-size: 0.78rem; font-weight: 700; color: #334155;">Período:</label>
+                <select id="cruce-salidas-filtro-periodo" class="form-control" style="width: auto; font-size: 0.8rem; font-weight: 700; padding: 5px 10px;" onchange="cargarPanelCruceSalidas()">
+                  <option value="2026-10" selected>10 - Octubre 2026</option>
+                  <option value="2026-11">11 - Noviembre 2026</option>
+                  <option value="2026-12">12 - Diciembre 2026</option>
+                  <option value="2026-09">09 - Septiembre 2026</option>
+                  <option value="2026-08">08 - Agosto 2026</option>
+                  <option value="TODOS">Todos los Períodos</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="cargarPanelCruceSalidas()" style="font-weight: 700; font-size: 0.76rem;">
+                  🔄 Actualizar
+                </button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-toggle-panel-cruce-sal" onclick="toggleVisibilidadPanelCruceSalidas()" style="font-size: 0.76rem;">
+                  👁️ Ocultar / Mostrar
+                </button>
+              </div>
+            </div>
+
+            <div id="cruce-salidas-content">
+              <!-- Mini KPIs de Cierre de Ventas / Salidas -->
+              <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">
+                <div class="kpi-card" style="padding: 10px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #0284c7; background: #ffffff;">
+                  <span class="kpi-label" style="font-size: 0.72rem;">Reportes Z Registrados</span>
+                  <span class="kpi-value" id="cruce-salidas-kpi-total-z" style="font-size: 1.2rem; color: #0f172a;">0</span>
+                </div>
+                <div class="kpi-card" style="padding: 10px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #d97706; background: #ffffff; cursor: pointer;" onclick="cambiarTabCruceSalidas('pendientes')">
+                  <span class="kpi-label" style="font-size: 0.72rem;">Facturas Pendientes</span>
+                  <span class="kpi-value" id="cruce-salidas-kpi-pendientes" style="font-size: 1.2rem; color: #b45309;">0</span>
+                </div>
+                <div class="kpi-card" style="padding: 10px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #059669; background: #ffffff; cursor: pointer;" onclick="cambiarTabCruceSalidas('conciliados')">
+                  <span class="kpi-label" style="font-size: 0.72rem;">Reportes Z Cuadrados</span>
+                  <span class="kpi-value" id="cruce-salidas-kpi-cerrados" style="font-size: 1.2rem; color: #059669;">0</span>
+                </div>
+                <div id="cruce-salidas-kpi-card-huerfanas" class="kpi-card" style="padding: 10px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #64748b; background: #ffffff; cursor: pointer;" onclick="cambiarTabCruceSalidas('huerfanas')">
+                  <span class="kpi-label" style="font-size: 0.72rem;">Salidas sin Reporte Z</span>
+                  <span class="kpi-value" id="cruce-salidas-kpi-huerfanas" style="font-size: 1.2rem; color: #334155;">0</span>
+                </div>
+              </div>
+
+              <!-- Segmented Tabs Navigation -->
+              <div style="display: flex; gap: 8px; border-bottom: 2px solid #e2e8f0; margin-bottom: 12px; flex-wrap: wrap;">
+                <button type="button" class="tab-btn-cruce active" id="tab-btn-cruce-sal-pendientes" onclick="cambiarTabCruceSalidas('pendientes')" style="padding: 7px 14px; font-size: 0.8rem; font-weight: 700; border: none; background: transparent; cursor: pointer; border-bottom: 3px solid var(--ucg-navy); color: var(--ucg-navy);">
+                  ⏳ Pendientes por Dar Salida <span id="cruce-salidas-badge-pendientes" class="badge" style="background: #d97706; color: #fff; margin-left: 6px;">0</span>
+                </button>
+                <button type="button" class="tab-btn-cruce" id="tab-btn-cruce-sal-conciliados" onclick="cambiarTabCruceSalidas('conciliados')" style="padding: 7px 14px; font-size: 0.8rem; font-weight: 700; border: none; background: transparent; cursor: pointer; color: #64748b;">
+                  ✅ Conciliados <span id="cruce-salidas-badge-conciliados" class="badge" style="background: #059669; color: #fff; margin-left: 6px;">0</span>
+                </button>
+                <button type="button" class="tab-btn-cruce" id="tab-btn-cruce-sal-huerfanas" onclick="cambiarTabCruceSalidas('huerfanas')" style="padding: 7px 14px; font-size: 0.8rem; font-weight: 700; border: none; background: transparent; cursor: pointer; color: #64748b;">
+                  ⚠️ Sin Reporte Z <span id="cruce-salidas-badge-huerfanas" class="badge" style="background: #64748b; color: #fff; margin-left: 6px;">0</span>
+                </button>
+              </div>
+
+              <!-- Tab 1: Tabla de Facturas Pendientes -->
+              <div id="cruce-salidas-vista-pendientes">
+                <div style="overflow-x: auto; max-height: 360px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px;">
+                  <table class="data-table" style="width: 100%; font-size: 0.80rem;">
+                    <thead style="position: sticky; top: 0; z-index: 2;">
+                      <tr style="background: #0B2447; color: #ffffff; font-size: 0.74rem;">
+                        <th>FECHA Z</th>
+                        <th>N° REPORTE Z</th>
+                        <th>SERIAL FISCAL</th>
+                        <th>N° FACTURA FISCAL</th>
+                        <th style="text-align: right;">SALDO PENDIENTE Z (BS. / USD)</th>
+                        <th>TASA BCV</th>
+                        <th>ESTATUS</th>
+                        <th style="text-align: center;">ACCIÓN EN ALMACÉN</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-cruce-salidas-pendientes">
+                      <tr><td colspan="8" class="text-center" style="padding: 16px; color: #64748b;">Cargando facturas pendientes de salida...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Tab 2: Tabla de Reportes Z Conciliados -->
+              <div id="cruce-salidas-vista-conciliados" style="display: none;">
+                <div style="overflow-x: auto; max-height: 340px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px;">
+                  <table class="data-table" style="width: 100%; font-size: 0.80rem;">
+                    <thead>
+                      <tr style="background: #f8fafc;">
+                        <th>Fecha</th>
+                        <th>N° Reporte Z</th>
+                        <th>Rango Facturas</th>
+                        <th>Facturas Anuladas</th>
+                        <th style="text-align: right;">Total Ventas (Bs.)</th>
+                        <th style="text-align: right;">Ref. ($ USD)</th>
+                        <th style="text-align: center;">Estatus Conciliación</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-cruce-salidas-conciliados">
+                      <tr><td colspan="7" class="text-center" style="padding: 16px; color: #64748b;">No hay reportes Z conciliados en este período.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Tab 3: Salidas Registradas sin Fiscal (Huérfanas) -->
+              <div id="cruce-salidas-vista-huerfanas" style="display: none;">
+                <div style="overflow-x: auto; max-height: 340px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px;">
+                  <table class="data-table" style="width: 100%; font-size: 0.80rem;">
+                    <thead>
+                      <tr style="background: #f8fafc;">
+                        <th>Fecha</th>
+                        <th>N° Documento</th>
+                        <th>Ítems</th>
+                        <th style="text-align: right;">Monto (Bs.)</th>
+                        <th style="text-align: right;">Monto ($ USD)</th>
+                        <th>Observaciones</th>
+                        <th style="text-align: center;">Estatus</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-cruce-salidas-tienda-huerfanas">
+                      <tr><td colspan="7" class="text-center" style="padding: 16px; color: #64748b;">No hay salidas sin soporte fiscal en este período.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- PANEL DE AVANCES / BORRADORES GUARDADOS (SALIDAS) — Oculto si está vacío -->
+          <div id="panel-borradores-salida" class="borradores-panel" style="display: none;"></div>
+
           <div class="form-container">
+            <!-- Banner de Borrador / Avance en Edición -->
+            <div id="banner-borrador-salida-activo" class="borrador-activo-banner" style="display: none;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:1.1rem;">📝</span>
+                <div>
+                  <strong id="banner-borrador-salida-title" style="color:#0369a1; font-size:0.84rem;">Editando Avance Guardado</strong>
+                  <div id="banner-borrador-salida-sub" style="font-size:0.75rem; color:#475569;">Los cambios que guarde con "Guardar Avance" actualizarán este borrador sin descontar existencias todavía.</div>
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" onclick="resetForm('form-salida')" style="font-size:0.75rem;">✕ Iniciar Nuevo</button>
+            </div>
+
             <form id="form-salida" class="movement-form">
               <input type="hidden" id="sal-libro-ventas-id" value="">
+              <input type="hidden" id="sal-borrador-id" value="">
 
               <!-- Banner de Factura Fiscal Vinculada desde Reporte Z -->
               <div id="banner-salida-vinculada-z" style="display:none; margin-bottom:14px; background:#eff6ff; border:1.5px solid #3b82f6; border-radius:8px; padding:10px 14px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
@@ -1430,11 +1604,11 @@
                   <table class="items-entry-table" id="table-items-salida">
                     <thead>
                       <tr>
-                        <th style="width: 26%;">Producto / Repuesto</th>
+                        <th style="width: 29%;">Buscar Código / Producto</th>
                         <th style="width: 11%;" class="text-center">Stock Físico</th>
-                        <th style="width: 9%;" class="text-right">Cant.</th>
-                        <th style="width: 13%;" class="text-right">Precio Unit. (Bs.)</th>
-                        <th style="width: 12%;" class="text-right">Precio Unit. ($)</th>
+                        <th style="width: 8%;" class="text-right">Cant.</th>
+                        <th style="width: 12%;" class="text-right">Precio Unit. (Bs.)</th>
+                        <th style="width: 11%;" class="text-right">Precio Unit. ($)</th>
                         <th style="width: 13%;" class="text-right">Base Imp. (Bs / $)</th>
                         <th style="width: 12%;" class="text-right">Total c/IVA (Bs / $)</th>
                         <th style="width: 4%;"></th>
@@ -1470,6 +1644,14 @@
               <div class="form-actions">
                 <button type="button" class="btn btn-secondary" onclick="resetForm('form-salida')">Limpiar
                   Formulario</button>
+                <button type="button" class="btn btn-save-draft" id="btn-guardar-borrador-salida" onclick="guardarBorradorMovimiento('SALIDA_VENTA')" title="Guarda su progreso parcial en la nube para continuar después sin descontar stock">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                    <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                    <polyline points="7 3 7 8 15 8"></polyline>
+                  </svg>
+                  Guardar Avance
+                </button>
                 <button type="submit" class="btn btn-rose btn-lg" id="btn-submit-salida">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                     <path d="M5 12h14M12 5l7 7-7 7" />
@@ -1478,133 +1660,6 @@
                 </button>
               </div>
             </form>
-          </div>
-
-          <!-- PANEL INTERACTIVO DEDICADO: CONCILIACIÓN DE FACTURAS FISCALES (REPORTES Z) VS SALIDAS DE ALMACÉN -->
-          <div id="panel-conciliacion-salidas" class="panel-card" style="margin-top: 24px; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff; padding: 18px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; border-bottom: 1px solid #f1f5f9; padding-bottom: 12px;">
-              <div>
-                <h3 style="margin: 0; color: #0f172a; font-size: 1rem; font-weight: 800; display: flex; align-items: center; gap: 8px;">
-                  📋 Conciliación de Ventas: Reportes Z vs Salidas de Almacén
-                </h3>
-                <p style="margin: 4px 0 0; font-size: 0.78rem; color: #64748b;">
-                  Cruza cada factura de máquina fiscal con los repuestos despachados en almacén.
-                </p>
-              </div>
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <label style="font-size: 0.80rem; font-weight: 700; color: #334155;">Período:</label>
-                <select id="cruce-salidas-filtro-periodo" class="form-control" style="width: auto; font-size: 0.82rem; font-weight: 700; padding: 6px 12px;" onchange="cargarPanelCruceSalidas()">
-                  <option value="2026-10" selected>10 - Octubre 2026</option>
-                  <option value="2026-11">11 - Noviembre 2026</option>
-                  <option value="2026-12">12 - Diciembre 2026</option>
-                  <option value="2026-09">09 - Septiembre 2026</option>
-                  <option value="2026-08">08 - Agosto 2026</option>
-                  <option value="TODOS">Todos los Períodos</option>
-                </select>
-                <button type="button" class="btn btn-sm btn-secondary" onclick="cargarPanelCruceSalidas()" style="font-weight: 700;">
-                  🔄 Actualizar
-                </button>
-              </div>
-            </div>
-
-            <!-- Mini KPIs de Cierre de Ventas / Salidas -->
-            <div class="kpi-grid" style="grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px;">
-              <div class="kpi-card" style="padding: 12px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #0284c7; background: #ffffff;">
-                <span class="kpi-label" style="font-size: 0.72rem;">Reportes Z Registrados</span>
-                <span class="kpi-value" id="cruce-salidas-kpi-total-z" style="font-size: 1.25rem; color: #0f172a;">0</span>
-              </div>
-              <div class="kpi-card" style="padding: 12px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #d97706; background: #ffffff;">
-                <span class="kpi-label" style="font-size: 0.72rem;">Facturas Pendientes</span>
-                <span class="kpi-value" id="cruce-salidas-kpi-pendientes" style="font-size: 1.25rem; color: #b45309;">0</span>
-              </div>
-              <div class="kpi-card" style="padding: 12px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #059669; background: #ffffff;">
-                <span class="kpi-label" style="font-size: 0.72rem;">Reportes Z Cuadrados</span>
-                <span class="kpi-value" id="cruce-salidas-kpi-cerrados" style="font-size: 1.25rem; color: #059669;">0</span>
-              </div>
-              <div class="kpi-card" style="padding: 12px 14px; border: 1px solid #e2e8f0; border-left: 4px solid #64748b; background: #ffffff;">
-                <span class="kpi-label" style="font-size: 0.72rem;">Salidas sin Reporte Z</span>
-                <span class="kpi-value" id="cruce-salidas-kpi-huerfanas" style="font-size: 1.25rem; color: #334155;">0</span>
-              </div>
-            </div>
-
-            <!-- Segmented Tabs Navigation -->
-            <div style="display: flex; gap: 8px; border-bottom: 2px solid #e2e8f0; margin-bottom: 16px;">
-              <button type="button" class="tab-btn-cruce active" id="tab-btn-cruce-sal-pendientes" onclick="cambiarTabCruceSalidas('pendientes')" style="padding: 8px 16px; font-size: 0.82rem; font-weight: 700; border: none; background: transparent; cursor: pointer; border-bottom: 3px solid var(--ucg-navy); color: var(--ucg-navy);">
-                ⏳ Pendientes por Detallar <span id="cruce-salidas-badge-pendientes" class="badge" style="background: #d97706; color: #fff; margin-left: 6px;">0</span>
-              </button>
-              <button type="button" class="tab-btn-cruce" id="tab-btn-cruce-sal-conciliados" onclick="cambiarTabCruceSalidas('conciliados')" style="padding: 8px 16px; font-size: 0.82rem; font-weight: 700; border: none; background: transparent; cursor: pointer; color: #64748b;">
-                ✅ Conciliados <span id="cruce-salidas-badge-conciliados" class="badge" style="background: #059669; color: #fff; margin-left: 6px;">0</span>
-              </button>
-              <button type="button" class="tab-btn-cruce" id="tab-btn-cruce-sal-huerfanas" onclick="cambiarTabCruceSalidas('huerfanas')" style="padding: 8px 16px; font-size: 0.82rem; font-weight: 700; border: none; background: transparent; cursor: pointer; color: #64748b;">
-                ⚠️ Sin Reporte Z <span id="cruce-salidas-badge-huerfanas" class="badge" style="background: #64748b; color: #fff; margin-left: 6px;">0</span>
-              </button>
-            </div>
-
-            <!-- Tab 1: Tabla de Facturas Pendientes -->
-            <div id="cruce-salidas-vista-pendientes">
-              <div style="overflow-x: auto;">
-                <table class="data-table" style="width: 100%; font-size: 0.82rem;">
-                  <thead>
-                    <tr style="background: #f8fafc;">
-                      <th>Fecha Z</th>
-                      <th>N° Reporte Z</th>
-                      <th>Serial Impresora</th>
-                      <th style="color: #0f172a;">N° Factura Fiscal</th>
-                      <th>Tasa BCV</th>
-                      <th>Estatus</th>
-                      <th style="text-align: center;">Acción en Almacén</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tbody-cruce-salidas-pendientes">
-                    <tr><td colspan="7" class="text-center" style="padding: 16px; color: #64748b;">Cargando facturas pendientes de cruce...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Tab 2: Tabla de Reportes Z Conciliados -->
-            <div id="cruce-salidas-vista-conciliados" style="display: none;">
-              <div style="overflow-x: auto;">
-                <table class="data-table" style="width: 100%; font-size: 0.82rem;">
-                  <thead>
-                    <tr style="background: #f8fafc;">
-                      <th>Fecha</th>
-                      <th>N° Reporte Z</th>
-                      <th>Rango Facturas</th>
-                      <th>Facturas Anuladas</th>
-                      <th style="text-align: right;">Total Ventas (Bs.)</th>
-                      <th style="text-align: right;">Ref. ($ USD)</th>
-                      <th style="text-align: center;">Estatus Conciliación</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tbody-cruce-salidas-conciliados">
-                    <tr><td colspan="7" class="text-center" style="padding: 16px; color: #64748b;">No hay reportes Z conciliados en este período.</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Tab 3: Salidas Registradas sin Fiscal (Huérfanas) -->
-            <div id="cruce-salidas-vista-huerfanas" style="display: none;">
-              <div style="overflow-x: auto;">
-                <table class="data-table" style="width: 100%; font-size: 0.82rem;">
-                  <thead>
-                    <tr style="background: #f8fafc;">
-                      <th>Fecha</th>
-                      <th>N° Documento</th>
-                      <th>Ítems</th>
-                      <th style="text-align: right;">Monto (Bs.)</th>
-                      <th style="text-align: right;">Monto ($ USD)</th>
-                      <th>Observaciones</th>
-                      <th style="text-align: center;">Estatus</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tbody-cruce-salidas-tienda-huerfanas">
-                    <tr><td colspan="7" class="text-center" style="padding: 16px; color: #64748b;">No hay salidas sin soporte fiscal en este período.</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
           </div>
         </section>
 
@@ -6219,11 +6274,14 @@
     </div>
   </div>
 
+  <!-- Portal Flotante para Buscador Rápido de Códigos/Productos (Entradas y Salidas) -->
+  <div id="prod-search-portal" class="prod-search-dropdown" style="display: none;" role="listbox"></div>
+
   <!-- Notification Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
   <script src="extractor-compras.js?v=20261126_v3"></script>
-  <script src="app.js?v=20261127_v3"></script>
+  <script src="app.js?v=20261130_v1"></script>
 </body>
 
 </html>

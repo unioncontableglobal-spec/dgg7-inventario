@@ -534,7 +534,18 @@ function showApp(user) {
     if (btnTopPdf) btnTopPdf.style.display = canAccessFiscal ? '' : 'none';
     if (btnTabPdf) btnTabPdf.style.display = canAccessFiscal ? '' : 'none';
     if (btnTabReportesMensuales) btnTabReportesMensuales.style.display = canAccessFiscal ? '' : 'none';
-    if (panelConcSalidas) panelConcSalidas.style.display = canAccessFiscal ? '' : 'none';
+    // Panel de Facturas Pendientes de Salida: VISIBLE para Operador y Admin (oculto solo para Auditor Toma Física)
+    if (panelConcSalidas) panelConcSalidas.style.display = isAuditorTomaFisica ? 'none' : '';
+    const tabBtnSalHuerf = document.getElementById('tab-btn-cruce-sal-huerfanas');
+    if (tabBtnSalHuerf) tabBtnSalHuerf.style.display = canAccessFiscal ? '' : 'none';
+    const kpiCardSalHuerf = document.getElementById('cruce-salidas-kpi-card-huerfanas');
+    if (kpiCardSalHuerf) kpiCardSalHuerf.style.display = canAccessFiscal ? '' : 'none';
+    const tituloPanelSal = document.getElementById('panel-salidas-titulo');
+    if (tituloPanelSal) {
+      tituloPanelSal.textContent = isOperadorTienda
+        ? '📋 Facturas de Venta Pendientes por Dar Salida (Almacén)'
+        : '📋 Facturas de Venta Pendientes por Dar Salida (Reportes Z vs Almacén)';
+    }
     if (formDailyBcv) formDailyBcv.style.display = canAccessFiscal ? '' : 'none';
     if (dailyBcvLeft) {
       if (canAccessFiscal) {
@@ -1042,7 +1053,7 @@ function switchTab(tabId, opts = {}) {
     } else if (document.querySelectorAll('#tbody-items-entrada tr').length === 0) {
       addEntryRow();
     }
-    cargarPanelCruceEntradas();
+    cargarBorradoresMovimiento('ENTRADA_COMPRA').then(() => cargarPanelCruceEntradas());
   }
   if (tabId === 'tab-salida') {
     if (!state.catalogProducts || state.catalogProducts.length === 0) {
@@ -1052,9 +1063,7 @@ function switchTab(tabId, opts = {}) {
     } else if (document.querySelectorAll('#tbody-items-salida tr').length === 0) {
       addExitRow();
     }
-    if (!isOperadorTiendaRol()) {
-      cargarPanelCruceSalidas();
-    }
+    cargarBorradoresMovimiento('SALIDA_VENTA').then(() => cargarPanelCruceSalidas());
   }
   if (tabId === 'tab-mensual') loadMonthlyReport();
   if (tabId === 'tab-movimientos') loadMovements();
@@ -1666,35 +1675,413 @@ async function exportarInventarioExcel(e) {
   }
 }
 
-// 6. Dynamic Form Rows: ENTRADA (COMPRAS) — Doble Expresión Monetaria Bs./USD
-function addEntryRow() {
+// =====================================================================
+// BUSCADOR PREDICTIVO RÁPIDO DE CÓDIGOS / PRODUCTOS (ENTRADAS Y SALIDAS)
+// =====================================================================
+let activeProdSearch = null;
+const borradoresCache = { ENTRADA_COMPRA: [], SALIDA_VENTA: [] };
+
+function getCatalogoProductosRapido() {
+  return (state.catalogProducts && state.catalogProducts.length > 0)
+    ? state.catalogProducts
+    : (state.products || []);
+}
+
+function initProdSearchGlobalListeners() {
+  if (window.__prodSearchListenersAttached) return;
+  window.__prodSearchListenersAttached = true;
+
+  document.addEventListener('mousedown', (e) => {
+    const portal = document.getElementById('prod-search-portal');
+    if (!portal || portal.style.display === 'none') return;
+    if (portal.contains(e.target)) return;
+    if (activeProdSearch && activeProdSearch.inputEl && activeProdSearch.inputEl.contains(e.target)) return;
+    cerrarPortalBusquedaProducto();
+  });
+
+  window.addEventListener('scroll', (e) => {
+    const portal = document.getElementById('prod-search-portal');
+    if (!portal || portal.style.display === 'none') return;
+    if (e.target === portal || (e.target && portal.contains && portal.contains(e.target))) return;
+    if (activeProdSearch && activeProdSearch.inputEl && document.body.contains(activeProdSearch.inputEl)) {
+      posicionarPortalBusquedaProducto(activeProdSearch.inputEl);
+    } else {
+      cerrarPortalBusquedaProducto();
+    }
+  }, true);
+
+  window.addEventListener('resize', () => {
+    if (activeProdSearch && activeProdSearch.inputEl) {
+      posicionarPortalBusquedaProducto(activeProdSearch.inputEl);
+    }
+  });
+}
+
+function filtrarCatalogoPorCodigoYNombre(queryRaw, tipo) {
+  const catalogo = getCatalogoProductosRapido();
+  const q = String(queryRaw || '').trim().toLowerCase();
+  const isSalida = tipo === 'SALIDA';
+
+  if (!q) {
+    const ordered = catalogo.slice().sort((a, b) => {
+      if (isSalida) {
+        const aStock = Number(a.stock_actual || 0) > 0 ? 1 : 0;
+        const bStock = Number(b.stock_actual || 0) > 0 ? 1 : 0;
+        if (aStock !== bStock) return bStock - aStock;
+      }
+      return String(a.codigo || '').localeCompare(String(b.codigo || ''));
+    });
+    return ordered.slice(0, 30);
+  }
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const scored = [];
+  for (const p of catalogo) {
+    const code = String(p.codigo || '').toLowerCase();
+    const desc = String(p.descripcion || '').toLowerCase();
+    const combined = `${code} ${desc}`;
+    let score = 0;
+
+    if (code === q) score = 100;
+    else if (code.startsWith(q)) score = 85;
+    else if (code.includes(q)) score = 65;
+    else if (desc.startsWith(q)) score = 50;
+    else if (desc.includes(q)) score = 40;
+    else if (tokens.length > 1 && tokens.every(t => combined.includes(t))) score = 35;
+
+    if (score > 0) {
+      if (isSalida && Number(p.stock_actual || 0) > 0) score += 5;
+      scored.push({ p, score });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return String(a.p.codigo || '').localeCompare(String(b.p.codigo || ''));
+  });
+  return scored.slice(0, 30).map(x => x.p);
+}
+
+function posicionarPortalBusquedaProducto(inputEl) {
+  const portal = document.getElementById('prod-search-portal');
+  if (!portal || !inputEl) return;
+  const rect = inputEl.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    cerrarPortalBusquedaProducto();
+    return;
+  }
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const desiredWidth = Math.min(Math.max(rect.width, 390), vw - 20);
+  let left = rect.left;
+  if (left + desiredWidth > vw - 10) {
+    left = Math.max(10, vw - desiredWidth - 10);
+  }
+
+  portal.style.width = `${desiredWidth}px`;
+  portal.style.left = `${left}px`;
+
+  const spaceBelow = vh - rect.bottom - 12;
+  const spaceAbove = rect.top - 12;
+  if (spaceBelow >= 210 || spaceBelow >= spaceAbove) {
+    portal.style.top = `${rect.bottom + 4}px`;
+    portal.style.bottom = 'auto';
+    portal.style.maxHeight = `${Math.max(160, Math.min(310, spaceBelow))}px`;
+  } else {
+    portal.style.top = 'auto';
+    portal.style.bottom = `${vh - rect.top + 4}px`;
+    portal.style.maxHeight = `${Math.max(160, Math.min(310, spaceAbove))}px`;
+  }
+}
+
+function renderPortalBusquedaProducto() {
+  const portal = document.getElementById('prod-search-portal');
+  if (!portal || !activeProdSearch) return;
+
+  const { rowId, tipo, items, activeIdx } = activeProdSearch;
+  const isSalida = tipo === 'SALIDA';
+  const tasa = parseFloat(document.getElementById(isSalida ? 'sal-tasa' : 'ent-tasa')?.value || '') || getTasaBcvPorFechaOPeriodo();
+  const fmtBsL = v => Number(v || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  if (!items || items.length === 0) {
+    portal.innerHTML = `
+      <div class="prod-search-empty">
+        🔍 No se encontraron artículos con ese código o descripción.<br>
+        <span style="font-size:0.72rem; color:#94a3b8;">Pruebe con menos caracteres o busque por parte del código.</span>
+      </div>
+    `;
+    portal.style.display = 'block';
+    return;
+  }
+
+  const headerHtml = `
+    <div class="prod-search-dropdown-header">
+      <span>${items.length} coincidencia(s) — Use ↑↓ y Enter</span>
+      <span style="color:#0284c7;">Esc cerrar</span>
+    </div>
+  `;
+
+  const listHtml = items.map((p, idx) => {
+    const stock = Number(p.stock_actual || 0);
+    const costoUsd = Number(p.costo_referencial_usd || 0);
+    const precioUsd = Number(p.precio_venta_usd || (costoUsd > 0 ? costoUsd * 1.30 : 0));
+    const refUsd = isSalida ? precioUsd : costoUsd;
+    const refBs = refUsd * tasa;
+    const refLabel = isSalida ? 'PVP Ref' : 'Costo Ref';
+    const isActive = idx === activeIdx ? ' active' : '';
+    return `
+      <div class="prod-search-item${isActive}" data-idx="${idx}"
+           onmousedown="event.preventDefault(); seleccionarProductoEnFila('${rowId}', '${tipo}', ${p.producto_id}, { focusQty: true })"
+           onmouseenter="setActiveProdSearchIndex(${idx})">
+        <div class="prod-search-item-top">
+          <span class="psi-code">${escapeHtml(p.codigo || '')}</span>
+          <span class="psi-desc" title="${escapeHtml(p.descripcion || '')}">${escapeHtml(p.descripcion || '')}</span>
+        </div>
+        <div class="prod-search-item-meta">
+          <span class="psi-stock ${stock > 0 ? 'ok' : 'zero'}">${stock > 0 ? `Stock: ${stock} u.` : `Agotado (${stock})`}</span>
+          <span class="psi-price">${refLabel}: Bs. ${fmtBsL(refBs)} ($${refUsd.toFixed(2)})</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  portal.innerHTML = headerHtml + listHtml;
+  portal.style.display = 'block';
+  posicionarPortalBusquedaProducto(activeProdSearch.inputEl);
+}
+
+function setActiveProdSearchIndex(idx) {
+  if (!activeProdSearch) return;
+  activeProdSearch.activeIdx = idx;
+  const portal = document.getElementById('prod-search-portal');
+  if (!portal) return;
+  portal.querySelectorAll('.prod-search-item').forEach((el, i) => {
+    el.classList.toggle('active', i === idx);
+  });
+}
+
+function cerrarPortalBusquedaProducto() {
+  const portal = document.getElementById('prod-search-portal');
+  if (portal) portal.style.display = 'none';
+  activeProdSearch = null;
+}
+
+function abrirBuscadorProductoFila(inputEl) {
+  initProdSearchGlobalListeners();
+  if (!inputEl) return;
+  const rowId = inputEl.dataset.rowId;
+  const tipo = inputEl.dataset.tipo || 'ENTRADA';
+  const tr = document.getElementById(rowId);
+  const selEl = tr?.querySelector(tipo === 'SALIDA' ? '.sal-prod-select' : '.ent-prod-select');
+  // Si ya hay producto seleccionado y el usuario apenas enfocó, mostrar query vacía o seleccionar texto
+  const rawQuery = (selEl && selEl.value && inputEl.classList.contains('is-selected')) ? '' : inputEl.value;
+  const items = filtrarCatalogoPorCodigoYNombre(rawQuery, tipo);
+  activeProdSearch = { rowId, tipo, inputEl, items, activeIdx: 0 };
+  renderPortalBusquedaProducto();
+}
+
+function onBuscadorProductoInput(inputEl) {
+  initProdSearchGlobalListeners();
+  if (!inputEl) return;
+  const rowId = inputEl.dataset.rowId;
+  const tipo = inputEl.dataset.tipo || 'ENTRADA';
+  const tr = document.getElementById(rowId);
+  const selEl = tr?.querySelector(tipo === 'SALIDA' ? '.sal-prod-select' : '.ent-prod-select');
+  const clearBtn = tr?.querySelector('.prod-search-clear');
+
+  // Al editar manualmente, limpiar selección previa hasta elegir del menú
+  if (selEl && selEl.value) {
+    selEl.innerHTML = '<option value="">Seleccione Producto...</option>';
+    selEl.value = '';
+    inputEl.classList.remove('is-selected');
+    if (tipo === 'SALIDA') {
+      const stockElem = tr?.querySelector('.sal-stock-disp');
+      if (stockElem) stockElem.textContent = '--';
+    }
+  }
+  if (clearBtn) clearBtn.style.display = inputEl.value.trim() ? 'flex' : 'none';
+
+  const items = filtrarCatalogoPorCodigoYNombre(inputEl.value, tipo);
+  activeProdSearch = { rowId, tipo, inputEl, items, activeIdx: 0 };
+  renderPortalBusquedaProducto();
+}
+
+function onBuscadorProductoKeydown(event, inputEl) {
+  if (!inputEl) return;
+  const key = event.key;
+
+  if (key === 'Escape') {
+    cerrarPortalBusquedaProducto();
+    return;
+  }
+  if (key === 'Tab') {
+    cerrarPortalBusquedaProducto();
+    return;
+  }
+
+  if (key === 'ArrowDown' || key === 'ArrowUp') {
+    event.preventDefault();
+    if (!activeProdSearch || activeProdSearch.inputEl !== inputEl) {
+      abrirBuscadorProductoFila(inputEl);
+      return;
+    }
+    const len = activeProdSearch.items.length;
+    if (len === 0) return;
+    if (key === 'ArrowDown') {
+      activeProdSearch.activeIdx = (activeProdSearch.activeIdx + 1) % len;
+    } else {
+      activeProdSearch.activeIdx = (activeProdSearch.activeIdx - 1 + len) % len;
+    }
+    setActiveProdSearchIndex(activeProdSearch.activeIdx);
+    const portal = document.getElementById('prod-search-portal');
+    const actEl = portal?.querySelector('.prod-search-item.active');
+    if (actEl) actEl.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+
+  if (key === 'Enter') {
+    event.preventDefault();
+    if (!activeProdSearch || activeProdSearch.inputEl !== inputEl) {
+      abrirBuscadorProductoFila(inputEl);
+    }
+    if (activeProdSearch && activeProdSearch.items.length > 0) {
+      const picked = activeProdSearch.items[activeProdSearch.activeIdx] || activeProdSearch.items[0];
+      if (picked) {
+        seleccionarProductoEnFila(activeProdSearch.rowId, activeProdSearch.tipo, picked.producto_id, { focusQty: true });
+      }
+    }
+  }
+}
+
+function seleccionarProductoEnFila(rowId, tipo, prodId, opts = {}) {
+  const tr = document.getElementById(rowId);
+  if (!tr) return;
+  const catalogo = getCatalogoProductosRapido();
+  const prod = catalogo.find(p => Number(p.producto_id) === Number(prodId)) || opts.fallbackProduct || null;
+  if (!prod) return;
+
+  const isSalida = tipo === 'SALIDA';
+  const selEl = tr.querySelector(isSalida ? '.sal-prod-select' : '.ent-prod-select');
+  const searchInp = tr.querySelector('.prod-code-search');
+  const clearBtn = tr.querySelector('.prod-search-clear');
+
+  const pVenta = Number(prod.precio_venta_usd || (prod.costo_referencial_usd ? Number(prod.costo_referencial_usd) * 1.30 : 0));
+  const stockActual = Number(prod.stock_actual ?? 0);
+  const costoRef = Number(prod.costo_referencial_usd ?? 0);
+
+  if (selEl) {
+    selEl.innerHTML = `<option value="${prod.producto_id}" selected data-codigo="${escapeHtml(prod.codigo || '')}" data-stock="${stockActual}" data-cost="${costoRef}" data-precio="${pVenta}" data-desc="${escapeHtml(prod.descripcion || '')}">${escapeHtml(prod.codigo || '')} - ${escapeHtml(prod.descripcion || '')}</option>`;
+    selEl.value = String(prod.producto_id);
+  }
+  if (searchInp) {
+    searchInp.value = `${prod.codigo || ''} — ${prod.descripcion || ''}`;
+    searchInp.classList.add('is-selected');
+    searchInp.title = `${prod.codigo || ''} — ${prod.descripcion || ''}`;
+  }
+  if (clearBtn) clearBtn.style.display = 'flex';
+
+  cerrarPortalBusquedaProducto();
+
+  if (opts.preserveValues) {
+    if (isSalida) {
+      const stockElem = tr.querySelector('.sal-stock-disp');
+      if (stockElem) {
+        stockElem.textContent = `${stockActual} und`;
+        stockElem.style.color = stockActual <= 0 ? '#dc2626' : '#059669';
+      }
+      validateExitRow(rowId);
+    } else {
+      calculateEntryTotals(true);
+    }
+  } else {
+    if (isSalida) onExitProductChange(rowId);
+    else onEntryProductChange(rowId);
+  }
+
+  if (opts.focusQty) {
+    const qtyInp = tr.querySelector(isSalida ? '.sal-qty-input' : '.ent-qty-input');
+    if (qtyInp) {
+      qtyInp.focus();
+      qtyInp.select();
+    }
+  }
+}
+
+function limpiarProductoEnFila(rowId, tipo) {
+  const tr = document.getElementById(rowId);
+  if (!tr) return;
+  const isSalida = tipo === 'SALIDA';
+  const selEl = tr.querySelector(isSalida ? '.sal-prod-select' : '.ent-prod-select');
+  const searchInp = tr.querySelector('.prod-code-search');
+  const clearBtn = tr.querySelector('.prod-search-clear');
+
+  if (selEl) {
+    selEl.innerHTML = '<option value="">Seleccione Producto...</option>';
+    selEl.value = '';
+  }
+  if (searchInp) {
+    searchInp.value = '';
+    searchInp.classList.remove('is-selected');
+    searchInp.title = '';
+    searchInp.focus();
+  }
+  if (clearBtn) clearBtn.style.display = 'none';
+  if (isSalida) {
+    const stockElem = tr.querySelector('.sal-stock-disp');
+    if (stockElem) stockElem.textContent = '--';
+    calculateExitTotals(true);
+  } else {
+    calculateEntryTotals(true);
+  }
+  abrirBuscadorProductoFila(searchInp);
+}
+
+window.abrirBuscadorProductoFila = abrirBuscadorProductoFila;
+window.onBuscadorProductoInput = onBuscadorProductoInput;
+window.onBuscadorProductoKeydown = onBuscadorProductoKeydown;
+window.seleccionarProductoEnFila = seleccionarProductoEnFila;
+window.limpiarProductoEnFila = limpiarProductoEnFila;
+window.setActiveProdSearchIndex = setActiveProdSearchIndex;
+
+// 6. Dynamic Form Rows: ENTRADA (COMPRAS) — Buscador de Códigos + Doble Expresión Monetaria Bs./USD
+function addEntryRow(initialData = null) {
   const tbody = document.getElementById('tbody-items-entrada');
-  if (!tbody) return;
+  if (!tbody) return null;
+
+  const isClickEvt = initialData && typeof initialData === 'object' && ('target' in initialData || initialData instanceof Event);
+  const rowData = isClickEvt ? null : initialData;
 
   const rowId = `ent-row-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
   const tr = document.createElement('tr');
   tr.id = rowId;
 
-  const catalogo = (state.catalogProducts && state.catalogProducts.length > 0) ? state.catalogProducts : state.products;
-  const productOptions = catalogo.map(p =>
-    `<option value="${p.producto_id}" data-cost="${p.costo_referencial_usd}" data-desc="${escapeHtml(p.descripcion)}">${escapeHtml(p.codigo)} - ${escapeHtml(p.descripcion)}</option>`
-  ).join('');
+  const qtyVal = rowData && rowData.cantidad !== undefined ? rowData.cantidad : 1;
+  const bsVal = rowData && rowData.unit_bs !== undefined ? Number(rowData.unit_bs).toFixed(2) : '0.00';
+  const usdVal = rowData && rowData.unit_usd !== undefined ? Number(rowData.unit_usd).toFixed(2) : '0.00';
 
   tr.innerHTML = `
     <td>
-      <select class="ent-prod-select" onchange="onEntryProductChange('${rowId}')" required>
-        <option value="">Seleccione Producto...</option>
-        ${productOptions}
-      </select>
+      <div class="prod-search-wrap">
+        <input type="text" class="prod-code-search" placeholder="🔍 Escriba código o descripción..." autocomplete="off"
+               data-row-id="${rowId}" data-tipo="ENTRADA"
+               onfocus="abrirBuscadorProductoFila(this)"
+               oninput="onBuscadorProductoInput(this)"
+               onkeydown="onBuscadorProductoKeydown(event, this)" required>
+        <button type="button" class="prod-search-clear" style="display:none;" title="Cambiar producto"
+                onclick="limpiarProductoEnFila('${rowId}', 'ENTRADA')">&times;</button>
+        <select class="ent-prod-select" style="display:none;" onchange="onEntryProductChange('${rowId}')">
+          <option value="">Seleccione Producto...</option>
+        </select>
+      </div>
     </td>
     <td>
-      <input type="number" class="ent-qty-input text-right font-mono" min="0.1" step="any" value="1" oninput="calculateEntryTotals()" required>
+      <input type="number" class="ent-qty-input text-right font-mono" min="0.1" step="any" value="${qtyVal}" oninput="calculateEntryTotals()" required>
     </td>
     <td>
-      <input type="number" class="ent-cost-bs-input text-right font-mono" min="0" step="0.01" value="0.00" oninput="onEntryCostInput('${rowId}', 'BS')" required>
+      <input type="number" class="ent-cost-bs-input text-right font-mono" min="0" step="0.01" value="${bsVal}" oninput="onEntryCostInput('${rowId}', 'BS')" required>
     </td>
     <td>
-      <input type="number" class="ent-cost-input text-right font-mono" min="0" step="0.01" value="0.00" oninput="onEntryCostInput('${rowId}', 'DIVISA')" required>
+      <input type="number" class="ent-cost-input text-right font-mono" min="0" step="0.01" value="${usdVal}" oninput="onEntryCostInput('${rowId}', 'DIVISA')" required>
     </td>
     <td class="text-right font-mono ent-base-cell" style="font-size:0.78rem;">Bs. 0,00<br><span style="color:#64748b;">$0.00</span></td>
     <td class="text-right font-mono ent-iva-cell" style="font-size:0.76rem; color:#0369a1;">Bs. 0,00<br><span style="color:#64748b;">$0.00</span></td>
@@ -1705,7 +2092,28 @@ function addEntryRow() {
   `;
 
   tbody.appendChild(tr);
-  calculateEntryTotals();
+
+  if (rowData && rowData.producto_id) {
+    seleccionarProductoEnFila(rowId, 'ENTRADA', rowData.producto_id, {
+      preserveValues: true,
+      fallbackProduct: {
+        producto_id: rowData.producto_id,
+        codigo: rowData.codigo || '',
+        descripcion: rowData.descripcion || '',
+        costo_referencial_usd: Number(rowData.unit_usd || 0),
+        stock_actual: 0
+      }
+    });
+  } else if (rowData && rowData.search_text) {
+    const inp = tr.querySelector('.prod-code-search');
+    if (inp) inp.value = rowData.search_text;
+  }
+
+  calculateEntryTotals(Boolean(rowData));
+  if (isClickEvt) {
+    tr.querySelector('.prod-code-search')?.focus();
+  }
+  return rowId;
 }
 
 function onEntryProductChange(rowId) {
@@ -1862,6 +2270,18 @@ function renderTablasCruceEntradas() {
         const baseUsd = tasa > 0 ? (baseBs / tasa) : 0;
         const totalUsd = Number(f.total_divisa || (tasa > 0 ? (totalBs / tasa) : 0));
 
+        const borradorMatch = (borradoresCache.ENTRADA_COMPRA || []).find(b => Number(b.libro_compras_id) === Number(f.libro_compra_id));
+        const badgeEstado = borradorMatch
+          ? `<span class="badge" style="background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; font-size: 0.72rem; font-weight: 800; padding: 4px 8px; border-radius: 4px; display: inline-block;">💾 Avance Guardado (${borradorMatch.total_items || 0} ítems)</span>`
+          : `<span class="badge" style="background: #ffedd5; color: #c2410c; font-size: 0.74rem; font-weight: 800; padding: 4px 8px; border-radius: 4px; display: inline-block;">⏳ Falta Entrada Almacén</span>`;
+        const btnAccion = borradorMatch
+          ? `<button type="button" class="btn btn-sm" onclick="retomarBorradorMovimiento(${borradorMatch.id}, 'ENTRADA_COMPRA')" style="font-size: 0.76rem; font-weight: 800; padding: 6px 14px; background: linear-gradient(135deg, #059669 0%, #047857 100%); color: #fff; border: none; border-radius: 6px; cursor: pointer; box-shadow: 0 2px 4px rgba(5,150,105,0.3); display: inline-flex; align-items: center; gap: 4px;" title="Retomar avance guardado para esta factura">
+                ▶️ Retomar Avance
+             </button>`
+          : `<button type="button" class="btn btn-sm" onclick="seleccionarFacturaCompraParaDetallar(${f.libro_compra_id})" style="font-size: 0.76rem; font-weight: 800; padding: 6px 14px; background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #fff; border: none; border-radius: 6px; cursor: pointer; box-shadow: 0 2px 4px rgba(2,132,199,0.3); display: inline-flex; align-items: center; gap: 4px;" title="Cargar datos de esta factura para detallar sus repuestos en almacén">
+                📥 Detallar Entrada ➔
+             </button>`;
+
         return `
           <tr style="border-bottom: 1px solid #fed7aa; transition: background 0.15s;" onmouseover="this.style.background='#fff7ed'" onmouseout="this.style.background='transparent'">
             <td class="font-mono font-bold" style="padding: 10px 8px; color: #0f172a; white-space: nowrap;">${f.fecha}</td>
@@ -1883,12 +2303,10 @@ function renderTablasCruceEntradas() {
               <div style="font-size: 0.68rem; color: #64748b;">Tasa: ${tasa.toFixed(2)}</div>
             </td>
             <td class="text-center" style="padding: 10px 8px; white-space: nowrap;">
-              <span class="badge" style="background: #ffedd5; color: #c2410c; font-size: 0.74rem; font-weight: 800; padding: 4px 8px; border-radius: 4px; display: inline-block;">⏳ Falta Entrada Almacén</span>
+              ${badgeEstado}
             </td>
             <td class="text-center" style="padding: 10px 8px; white-space: nowrap;">
-              <button type="button" class="btn btn-sm" onclick="seleccionarFacturaCompraParaDetallar(${f.libro_compra_id})" style="font-size: 0.76rem; font-weight: 800; padding: 6px 14px; background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #fff; border: none; border-radius: 6px; cursor: pointer; box-shadow: 0 2px 4px rgba(2,132,199,0.3); display: inline-flex; align-items: center; gap: 4px;" title="Cargar datos de esta factura para detallar sus repuestos en almacén">
-                📥 Detallar Entrada ➔
-              </button>
+              ${btnAccion}
             </td>
           </tr>
         `;
@@ -2243,6 +2661,8 @@ function seleccionarFacturaCompraParaDetallar(compraId) {
     verificarEntradaAlmacenDuplicadaUI();
   }
   document.getElementById('form-entrada')?.scrollIntoView({ behavior: 'smooth' });
+  const primerSearchEnt = document.querySelector('#tbody-items-entrada .prod-code-search');
+  if (primerSearchEnt && !primerSearchEnt.value) primerSearchEnt.focus();
   showToast(`Factura #${compra.nro_factura} vinculada. Cuadre el total con Bs. ${fmtBs(totBs)} (±Bs. 0,99) para habilitar el registro.`, 'info');
 }
 
@@ -2341,37 +2761,46 @@ function calculateEntryTotals(skipInputSync = false) {
   evaluarBloqueoCuadreEntrada(totTotalBs, totTotalUsd, totBaseBs);
 }
 
-// 7. Dynamic Form Rows: SALIDA (VENTAS) — Validación en Tiempo Real Kardex + Doble Expresión
-function addExitRow() {
+// 7. Dynamic Form Rows: SALIDA (VENTAS) — Buscador de Códigos + Validación Kardex + Doble Expresión
+function addExitRow(initialData = null) {
   const tbody = document.getElementById('tbody-items-salida');
-  if (!tbody) return;
+  if (!tbody) return null;
+
+  const isClickEvt = initialData && typeof initialData === 'object' && ('target' in initialData || initialData instanceof Event);
+  const rowData = isClickEvt ? null : initialData;
 
   const rowId = `sal-row-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
   const tr = document.createElement('tr');
   tr.id = rowId;
 
-  const catalogo = (state.catalogProducts && state.catalogProducts.length > 0) ? state.catalogProducts : state.products;
-  const productOptions = catalogo.map(p => {
-    const pVenta = Number(p.precio_venta_usd || (p.costo_referencial_usd ? p.costo_referencial_usd * 1.30 : 0));
-    return `<option value="${p.producto_id}" data-stock="${p.stock_actual}" data-cost="${p.costo_referencial_usd}" data-precio="${pVenta}" data-desc="${escapeHtml(p.descripcion)}">${escapeHtml(p.codigo)} - ${escapeHtml(p.descripcion)} (Stock: ${p.stock_actual})</option>`;
-  }).join('');
+  const qtyVal = rowData && rowData.cantidad !== undefined ? rowData.cantidad : 1;
+  const bsVal = rowData && rowData.unit_bs !== undefined ? Number(rowData.unit_bs).toFixed(2) : '0.00';
+  const usdVal = rowData && rowData.unit_usd !== undefined ? Number(rowData.unit_usd).toFixed(2) : '0.00';
 
   tr.innerHTML = `
     <td>
-      <select class="sal-prod-select" onchange="onExitProductChange('${rowId}')" required>
-        <option value="">Seleccione Producto...</option>
-        ${productOptions}
-      </select>
+      <div class="prod-search-wrap">
+        <input type="text" class="prod-code-search" placeholder="🔍 Escriba código o descripción..." autocomplete="off"
+               data-row-id="${rowId}" data-tipo="SALIDA"
+               onfocus="abrirBuscadorProductoFila(this)"
+               oninput="onBuscadorProductoInput(this)"
+               onkeydown="onBuscadorProductoKeydown(event, this)" required>
+        <button type="button" class="prod-search-clear" style="display:none;" title="Cambiar producto"
+                onclick="limpiarProductoEnFila('${rowId}', 'SALIDA')">&times;</button>
+        <select class="sal-prod-select" style="display:none;" onchange="onExitProductChange('${rowId}')">
+          <option value="">Seleccione Producto...</option>
+        </select>
+      </div>
     </td>
     <td class="text-center font-mono font-bold sal-stock-disp">--</td>
     <td>
-      <input type="number" class="sal-qty-input text-right font-mono" min="0.1" step="any" value="1" oninput="validateExitRow('${rowId}')" required>
+      <input type="number" class="sal-qty-input text-right font-mono" min="0.1" step="any" value="${qtyVal}" oninput="validateExitRow('${rowId}')" required>
     </td>
     <td>
-      <input type="number" class="sal-price-bs-input text-right font-mono" min="0" step="0.01" value="0.00" oninput="onExitPriceInput('${rowId}', 'BS')" required>
+      <input type="number" class="sal-price-bs-input text-right font-mono" min="0" step="0.01" value="${bsVal}" oninput="onExitPriceInput('${rowId}', 'BS')" required>
     </td>
     <td>
-      <input type="number" class="sal-price-usd-input text-right font-mono" min="0" step="0.01" value="0.00" oninput="onExitPriceInput('${rowId}', 'DIVISA')" required>
+      <input type="number" class="sal-price-usd-input text-right font-mono" min="0" step="0.01" value="${usdVal}" oninput="onExitPriceInput('${rowId}', 'DIVISA')" required>
     </td>
     <td class="text-right font-mono sal-base-cell" style="font-size:0.78rem;">Bs. 0,00<br><span style="color:#64748b;">$0.00</span></td>
     <td class="text-right font-mono font-bold sal-total-cell" style="font-size:0.8rem; color:#0B2447;">Bs. 0,00<br><span style="color:#be123c;">$0.00</span></td>
@@ -2381,7 +2810,28 @@ function addExitRow() {
   `;
 
   tbody.appendChild(tr);
-  calculateExitTotals();
+
+  if (rowData && rowData.producto_id) {
+    seleccionarProductoEnFila(rowId, 'SALIDA', rowData.producto_id, {
+      preserveValues: true,
+      fallbackProduct: {
+        producto_id: rowData.producto_id,
+        codigo: rowData.codigo || '',
+        descripcion: rowData.descripcion || '',
+        precio_venta_usd: Number(rowData.unit_usd || 0),
+        stock_actual: 0
+      }
+    });
+  } else if (rowData && rowData.search_text) {
+    const inp = tr.querySelector('.prod-code-search');
+    if (inp) inp.value = rowData.search_text;
+  }
+
+  calculateExitTotals(Boolean(rowData));
+  if (isClickEvt) {
+    tr.querySelector('.prod-code-search')?.focus();
+  }
+  return rowId;
 }
 
 function onExitProductChange(rowId) {
@@ -2606,9 +3056,25 @@ async function handleMovementSubmit(event, tipo) {
   const stockAcumulado = {};
   let hayPrecioCero = false;
 
+  let filaIdx = 0;
   for (const r of rows) {
+    filaIdx++;
     const selEl = r.querySelector(isEntrada ? '.ent-prod-select' : '.sal-prod-select');
-    const prodId = selEl?.value;
+    const searchEl = r.querySelector('.prod-code-search');
+    let prodId = selEl?.value;
+    if (!prodId && searchEl && searchEl.value.trim()) {
+      const qExact = searchEl.value.trim().toLowerCase();
+      const matchExact = getCatalogoProductosRapido().find(p => String(p.codigo || '').toLowerCase() === qExact);
+      if (matchExact) {
+        seleccionarProductoEnFila(r.id, isEntrada ? 'ENTRADA' : 'SALIDA', matchExact.producto_id, { preserveValues: true });
+        prodId = selEl?.value;
+      } else {
+        showToast(`Fila #${filaIdx}: seleccione el artículo del buscador predictivo (texto sin seleccionar: "${searchEl.value.trim()}").`, 'error');
+        searchEl.focus();
+        abrirBuscadorProductoFila(searchEl);
+        return;
+      }
+    }
     const qty = parseFloat(r.querySelector(isEntrada ? '.ent-qty-input' : '.sal-qty-input')?.value || 0);
 
     if (!prodId || qty <= 0) continue;
@@ -2686,6 +3152,7 @@ async function handleMovementSubmit(event, tipo) {
   const tipoFinal = (subtipo.includes('AJUSTE')) ? 'AJUSTE' : tipo;
   const libroComprasId = isEntrada ? (document.getElementById('ent-libro-compra-id')?.value || null) : null;
   const libroVentasId = !isEntrada ? (document.getElementById('sal-libro-ventas-id')?.value || null) : null;
+  const borradorIdActivo = document.getElementById(isEntrada ? 'ent-borrador-id' : 'sal-borrador-id')?.value || null;
 
   const payload = {
     tipo: tipoFinal,
@@ -2703,6 +3170,7 @@ async function handleMovementSubmit(event, tipo) {
     proveedor_id: provId ? parseInt(provId, 10) : null,
     libro_compras_id: libroComprasId ? parseInt(libroComprasId, 10) : null,
     libro_ventas_id: libroVentasId ? parseInt(libroVentasId, 10) : null,
+    borrador_id: borradorIdActivo ? parseInt(borradorIdActivo, 10) : null,
     observaciones: obs,
     items
   };
@@ -2746,7 +3214,7 @@ async function handleMovementSubmit(event, tipo) {
       loadDashboard(),
       loadProducts(),
       (!isOperadorTiendaRol() && typeof loadCruceDobleVia === 'function') ? loadCruceDobleVia(cruceActivoPeriodo) : Promise.resolve(),
-      isEntrada ? cargarPanelCruceEntradas() : (!isOperadorTiendaRol() ? cargarPanelCruceSalidas() : Promise.resolve())
+      cargarBorradoresMovimiento(isEntrada ? 'ENTRADA_COMPRA' : 'SALIDA_VENTA').then(() => (isEntrada ? cargarPanelCruceEntradas() : cargarPanelCruceSalidas()))
     ]);
   } catch (err) {
     showToast(err.message, 'error');
@@ -2774,6 +3242,10 @@ function resetForm(formId, addInitialRow = true) {
   if (formId === 'form-entrada') {
     const hiddenLc = document.getElementById('ent-libro-compra-id');
     if (hiddenLc) hiddenLc.value = '';
+    const hiddenBorEnt = document.getElementById('ent-borrador-id');
+    if (hiddenBorEnt) hiddenBorEnt.value = '';
+    const bannerBorEnt = document.getElementById('banner-borrador-entrada-activo');
+    if (bannerBorEnt) bannerBorEnt.style.display = 'none';
     compraFiscalVinculada = null;
     const bannerLc = document.getElementById('banner-entrada-vinculada-lc');
     if (bannerLc) bannerLc.style.display = 'none';
@@ -2803,9 +3275,14 @@ function resetForm(formId, addInitialRow = true) {
     if (document.getElementById('ent-usuario')) document.getElementById('ent-usuario').value = respUsuario;
     if (addInitialRow) addEntryRow();
     else calculateEntryTotals();
+    renderPanelBorradores('ENTRADA_COMPRA');
   } else if (formId === 'form-salida') {
     const hiddenZ = document.getElementById('sal-libro-ventas-id');
     if (hiddenZ) hiddenZ.value = '';
+    const hiddenBorSal = document.getElementById('sal-borrador-id');
+    if (hiddenBorSal) hiddenBorSal.value = '';
+    const bannerBorSal = document.getElementById('banner-borrador-salida-activo');
+    if (bannerBorSal) bannerBorSal.style.display = 'none';
     ventaFiscalVinculada = null;
     const bannerZ = document.getElementById('banner-salida-vinculada-z');
     if (bannerZ) bannerZ.style.display = 'none';
@@ -2819,6 +3296,7 @@ function resetForm(formId, addInitialRow = true) {
     if (document.getElementById('sal-usuario')) document.getElementById('sal-usuario').value = respUsuario;
     if (addInitialRow) addExitRow();
     else calculateExitTotals();
+    renderPanelBorradores('SALIDA_VENTA');
   }
 }
 
@@ -6585,7 +7063,7 @@ async function cargarPanelCruceSalidas() {
   const tbodyHuerf = document.getElementById('tbody-cruce-salidas-tienda-huerfanas') || document.getElementById('tbody-cruce-salidas-huerfanas');
 
   if (tbodyPend) {
-    tbodyPend.innerHTML = `<tr><td colspan="7" class="text-center" style="padding: 16px; color: #64748b;">Consultando estado de cruce de salidas fiscales...</td></tr>`;
+    tbodyPend.innerHTML = `<tr><td colspan="8" class="text-center" style="padding: 16px; color: #64748b;">Consultando facturas pendientes de salida...</td></tr>`;
   }
 
   try {
@@ -6619,46 +7097,8 @@ async function cargarPanelCruceSalidas() {
       document.getElementById('cruce-salidas-badge-huerfanas').textContent = data.kpis.salidas_huerfanas_cant;
     }
 
-    // Render Tab 1: Facturas Pendientes
-    const pendientes = data.facturas_pendientes_salida || [];
-    if (tbodyPend) {
-      if (pendientes.length === 0) {
-        tbodyPend.innerHTML = `<tr><td colspan="7" class="text-center" style="padding: 24px; color: #16a34a; font-weight: 700;">
-          🎉 ¡Excelente! No hay facturas fiscales pendientes por detallar en el almacén para el período ${periodo}.
-        </td></tr>`;
-      } else {
-        tbodyPend.innerHTML = pendientes.map(p => {
-          const numClean = p.factura_numero;
-          const numPad = String(numClean).padStart(8, '0');
-          const numZ = p.numero_reporte_z || ('Z-' + p.reporte_z_id);
-          const serial = p.serial_impresora || 'Z0A0000176';
-          const tasa = Number(p.tasa_bcv || 889.58);
-          return `
-            <tr style="border-bottom: 1px solid #f1f5f9;">
-              <td class="font-mono" style="padding: 10px; font-weight: 600;">${p.fecha}</td>
-              <td class="font-mono font-bold" style="padding: 10px; color: var(--ucg-navy);">${numZ}</td>
-              <td class="font-mono" style="padding: 10px; font-size: 0.76rem; color: #64748b;">${serial}</td>
-              <td style="padding: 10px;">
-                <span class="badge" style="background: #fff7ed; color: #c2410c; border: 1.5px solid #fdba74; font-size: 0.82rem; font-family: monospace; font-weight: 800; padding: 4px 10px;">
-                  Factura #${numPad}
-                </span>
-              </td>
-              <td class="font-mono" style="padding: 10px; font-size: 0.78rem;">Bs. ${fmtBs(tasa)}</td>
-              <td style="padding: 10px;">
-                <span class="badge badge-warning" style="font-size: 0.72rem;">⏳ Pendiente en Almacén</span>
-              </td>
-              <td style="padding: 10px; text-align: center;">
-                <button type="button" class="btn btn-sm btn-navy"
-                  onclick="seleccionarFacturaZParaDetallarSalida(${p.reporte_z_id}, '${numPad}', '${p.fecha}', ${tasa}, '${serial}', '${numZ}')"
-                  style="font-size: 0.76rem; font-weight: 800; padding: 5px 12px; white-space: nowrap;">
-                  📥 Cargar Salida / Detallar Repuestos ➔
-                </button>
-              </td>
-            </tr>
-          `;
-        }).join('');
-      }
-    }
+    // Render Tab 1: Facturas Pendientes (delegado a función con filtro instantáneo + detección de borradores)
+    renderTablaCruceSalidasPendientes();
 
     // Render Tab 2: Reportes Z Conciliados
     const conciliados = data.reportes_z_conciliados || [];
@@ -6706,10 +7146,112 @@ async function cargarPanelCruceSalidas() {
   } catch (err) {
     console.error('Error cargando panel de cruce de salidas:', err);
     if (tbodyPend) {
-      tbodyPend.innerHTML = `<tr><td colspan="7" class="text-center" style="padding: 16px; color: #dc2626;">Error al cargar conciliación de salidas: ${err.message}</td></tr>`;
+      tbodyPend.innerHTML = `<tr><td colspan="8" class="text-center" style="padding: 16px; color: #dc2626;">Error al cargar conciliación de salidas: ${err.message}</td></tr>`;
     }
   }
 }
+
+function renderTablaCruceSalidasPendientes() {
+  const tbodyPend = document.getElementById('tbody-cruce-salidas-pendientes');
+  if (!tbodyPend || !cruceSalidasDataCache) return;
+
+  const selPeriodo = document.getElementById('cruce-salidas-filtro-periodo');
+  const periodo = selPeriodo ? selPeriodo.value : '2026-10';
+  const qRaw = String(document.getElementById('cruce-salidas-filtro-buscar')?.value || '').trim().toLowerCase();
+  const allPendientes = cruceSalidasDataCache.facturas_pendientes_salida || [];
+
+  const pendientes = qRaw
+    ? allPendientes.filter(p => {
+        const hay = `${p.factura_numero || ''} ${p.fecha || ''} ${p.numero_reporte_z || ''} ${p.serial_impresora || ''}`.toLowerCase();
+        return hay.includes(qRaw);
+      })
+    : allPendientes;
+
+  if (allPendientes.length === 0) {
+    tbodyPend.innerHTML = `<tr><td colspan="8" class="text-center" style="padding: 24px; color: #16a34a; font-weight: 700;">
+      🎉 ¡Excelente! No hay facturas fiscales pendientes por dar salida en el almacén para el período ${periodo}.
+    </td></tr>`;
+    return;
+  }
+
+  if (pendientes.length === 0) {
+    tbodyPend.innerHTML = `<tr><td colspan="8" class="text-center" style="padding: 18px; color: #64748b;">
+      🔍 No se encontraron facturas pendientes que coincidan con "${escapeHtml(qRaw)}".
+    </td></tr>`;
+    return;
+  }
+
+  const borradoresSal = borradoresCache.SALIDA_VENTA || [];
+
+  tbodyPend.innerHTML = pendientes.map(p => {
+    const numClean = String(p.factura_numero || '').trim();
+    const numPad = numClean.padStart(8, '0');
+    const numNorm = numClean.replace(/^0+/, '');
+    const numZ = p.numero_reporte_z || ('Z-' + p.reporte_z_id);
+    const serial = p.serial_impresora || 'Z0A0000176';
+    const tasa = Number(p.tasa_bcv || 889.58);
+    const saldoBs = Number(p.saldo_restante_z_bs ?? p.total_z_bs ?? 0);
+    const saldoUsd = tasa > 0 ? (saldoBs / tasa) : 0;
+    const pendEnZ = Number(p.facturas_pendientes_en_z || 1);
+
+    const borradorMatch = borradoresSal.find(b => {
+      const bDocNorm = String(b.numero_documento || '').replace(/[^0-9]/g, '').replace(/^0+/, '');
+      return Number(b.libro_ventas_id) === Number(p.reporte_z_id) && bDocNorm && bDocNorm === numNorm;
+    });
+
+    const badgeEstado = borradorMatch
+      ? `<span class="badge" style="background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc; font-size: 0.72rem; font-weight: 800; white-space: nowrap;">💾 Avance (${borradorMatch.total_items || 0} ítems)</span>`
+      : `<span class="badge badge-warning" style="font-size: 0.72rem; white-space: nowrap;">⏳ Pendiente Salida</span>`;
+
+    const btnAccion = borradorMatch
+      ? `<button type="button" class="btn btn-sm"
+            onclick="retomarBorradorMovimiento(${borradorMatch.id}, 'SALIDA_VENTA')"
+            style="font-size: 0.75rem; font-weight: 800; padding: 5px 12px; background: linear-gradient(135deg, #059669 0%, #047857 100%); color: #fff; border: none; border-radius: 6px; white-space: nowrap;">
+            ▶️ Retomar Avance
+          </button>`
+      : `<button type="button" class="btn btn-sm btn-navy"
+            onclick="seleccionarFacturaZParaDetallarSalida(${p.reporte_z_id}, '${numPad}', '${p.fecha}', ${tasa}, '${serial}', '${numZ}')"
+            style="font-size: 0.75rem; font-weight: 800; padding: 5px 12px; white-space: nowrap;">
+            📤 Cargar Salida ➔
+          </button>`;
+
+    return `
+      <tr style="border-bottom: 1px solid #f1f5f9;">
+        <td class="font-mono" style="padding: 8px 10px; font-weight: 600; white-space: nowrap;">${p.fecha}</td>
+        <td class="font-mono font-bold" style="padding: 8px 10px; color: var(--ucg-navy); white-space: nowrap;">${numZ}</td>
+        <td class="font-mono" style="padding: 8px 10px; font-size: 0.75rem; color: #64748b; white-space: nowrap;">${serial}</td>
+        <td style="padding: 8px 10px; white-space: nowrap;">
+          <span class="badge" style="background: #fff7ed; color: #c2410c; border: 1.5px solid #fdba74; font-size: 0.80rem; font-family: monospace; font-weight: 800; padding: 3px 9px;">
+            Factura #${numPad}
+          </span>
+        </td>
+        <td class="font-mono" style="padding: 8px 10px; text-align: right; white-space: nowrap;">
+          <div style="font-weight: 800; color: #0f172a;">Bs. ${fmtBs(saldoBs)}</div>
+          <div style="font-size: 0.71rem; color: #0284c7; font-weight: 700;">$${saldoUsd.toFixed(2)} USD • ${pendEnZ} pend. en Z</div>
+        </td>
+        <td class="font-mono" style="padding: 8px 10px; font-size: 0.76rem; white-space: nowrap;">Bs. ${fmtBs(tasa)}</td>
+        <td style="padding: 8px 10px; white-space: nowrap;">${badgeEstado}</td>
+        <td style="padding: 8px 10px; text-align: center; white-space: nowrap;">${btnAccion}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function filtrarTablaCruceSalidas() {
+  renderTablaCruceSalidasPendientes();
+}
+
+function toggleVisibilidadPanelCruceSalidas() {
+  const content = document.getElementById('cruce-salidas-content');
+  const btn = document.getElementById('btn-toggle-panel-cruce-sal');
+  if (!content) return;
+  const isOculto = content.style.display === 'none';
+  content.style.display = isOculto ? 'block' : 'none';
+  if (btn) btn.textContent = isOculto ? '👁️ Ocultar / Mostrar' : '👁️ Mostrar Panel';
+}
+
+window.filtrarTablaCruceSalidas = filtrarTablaCruceSalidas;
+window.toggleVisibilidadPanelCruceSalidas = toggleVisibilidadPanelCruceSalidas;
 
 function cambiarTabCruceSalidas(tab) {
   const tabs = ['pendientes', 'conciliados', 'huerfanas'];
@@ -6774,11 +7316,388 @@ function seleccionarFacturaZParaDetallarSalida(reporteZId, numeroFactura, fecha,
 
   document.getElementById('form-salida')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-  const primerProd = document.querySelector('.sal-prod-select');
+  const primerProd = document.querySelector('#tbody-items-salida .prod-code-search');
   if (primerProd) primerProd.focus();
 
   showToast(`Factura #${numeroFactura} vinculada. Cuadre el monto contra el Libro de Ventas (±Bs. 0,99) para registrar.`, 'info');
 }
+
+// =====================================================================
+// GESTIÓN DE BORRADORES / GUARDAR AVANCE (ENTRADAS Y SALIDAS EN LA NUBE)
+// =====================================================================
+async function cargarBorradoresMovimiento(tipo) {
+  try {
+    const res = await fetch(`/api/movimientos/borradores?tipo=${encodeURIComponent(tipo)}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    borradoresCache[tipo] = Array.isArray(data.borradores) ? data.borradores : [];
+    renderPanelBorradores(tipo);
+    return borradoresCache[tipo];
+  } catch (err) {
+    console.warn('Error cargando borradores:', err);
+    return [];
+  }
+}
+
+function renderPanelBorradores(tipo) {
+  const isEntrada = tipo === 'ENTRADA_COMPRA';
+  const container = document.getElementById(isEntrada ? 'panel-borradores-entrada' : 'panel-borradores-salida');
+  if (!container) return;
+
+  const lista = borradoresCache[tipo] || [];
+  if (lista.length === 0) {
+    container.style.display = 'none';
+    container.innerHTML = '';
+    return;
+  }
+
+  const activeId = Number(document.getElementById(isEntrada ? 'ent-borrador-id' : 'sal-borrador-id')?.value || 0);
+  const fmtBsL = v => Number(v || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  container.style.display = 'block';
+  container.innerHTML = `
+    <div class="borradores-panel-header">
+      <h4 class="borradores-panel-title">
+        📝 Avances / Borradores Guardados (${lista.length})
+      </h4>
+      <span style="font-size: 0.74rem; color: #64748b;">
+        Facturas en proceso guardadas en la nube (no afectan el inventario hasta su registro final).
+      </span>
+    </div>
+    <div class="borradores-grid">
+      ${lista.map(b => {
+        const isEditing = activeId && Number(b.id) === activeId;
+        const docLabel = b.numero_documento ? escapeHtml(b.numero_documento) : `Borrador #${b.id}`;
+        const provLabel = b.proveedor_nombre ? escapeHtml(b.proveedor_nombre) : (isEntrada ? 'Proveedor sin asignar' : 'Cliente sin indicar');
+        const itemsTxt = `${Number(b.total_items || 0)} ítems • ${Number(b.total_unidades || 0)} unds`;
+        const fechaAct = b.actualizado_en ? String(b.actualizado_en).slice(0, 16) : '';
+        return `
+          <div class="borrador-card${isEditing ? ' active-editing' : ''}">
+            <div class="borrador-card-top">
+              <div>
+                <div class="borrador-doc-badge">${isEntrada ? '📥' : '📤'} ${docLabel}</div>
+                <div class="borrador-meta"><strong>${provLabel}</strong></div>
+              </div>
+              ${isEditing ? '<span class="badge" style="background:#0284c7;color:#fff;font-size:0.68rem;">En edición</span>' : ''}
+            </div>
+            <div class="borrador-meta">
+              ${itemsTxt} &nbsp;|&nbsp; Fecha doc: <span class="font-mono">${escapeHtml(b.fecha_factura || b.fecha || '-')}</span><br>
+              Guardado: <span class="font-mono">${escapeHtml(fechaAct)}</span> por <strong>${escapeHtml(b.usuario_responsable || '-')}</strong>
+            </div>
+            <div class="borrador-amounts">
+              <span>Bs. ${fmtBsL(b.total_bs)}</span>
+              <span style="color:#0284c7;">$${Number(b.total_usd || 0).toFixed(2)} USD</span>
+            </div>
+            <div class="borrador-actions">
+              <button type="button" class="btn btn-sm btn-emerald" style="flex:1; font-weight:800; font-size:0.75rem;"
+                      onclick="retomarBorradorMovimiento(${b.id}, '${tipo}')">
+                ▶️ Retomar Avance
+              </button>
+              <button type="button" class="btn btn-sm btn-secondary" style="font-size:0.75rem; color:#be123c;"
+                      title="Eliminar avance guardado"
+                      onclick="eliminarBorradorMovimiento(${b.id}, '${tipo}')">
+                🗑️
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+async function guardarBorradorMovimiento(tipo) {
+  const isEntrada = tipo === 'ENTRADA_COMPRA';
+  const btn = document.getElementById(isEntrada ? 'btn-guardar-borrador-entrada' : 'btn-guardar-borrador-salida');
+
+  const borradorId = document.getElementById(isEntrada ? 'ent-borrador-id' : 'sal-borrador-id')?.value || null;
+  const subtipo = document.getElementById(isEntrada ? 'ent-subtipo' : 'sal-subtipo')?.value || (isEntrada ? 'COMPRA_NACIONAL' : 'VENTA');
+  const fecha = document.getElementById(isEntrada ? 'ent-fecha' : 'sal-fecha')?.value || '';
+  const fechaFactura = isEntrada ? (document.getElementById('ent-fecha-factura')?.value || fecha) : fecha;
+  const doc = document.getElementById(isEntrada ? 'ent-factura' : 'sal-factura')?.value.trim() || '';
+  const nroControl = document.getElementById(isEntrada ? 'ent-control' : 'sal-control')?.value.trim() || '';
+  const tasa = parseFloat(document.getElementById(isEntrada ? 'ent-tasa' : 'sal-tasa')?.value || '') || getTasaBcvPorFechaOPeriodo(fechaFactura);
+  const fechaTasa = document.getElementById(isEntrada ? 'ent-fecha-tasa' : 'sal-fecha-tasa')?.value || fechaFactura;
+  const modoMoneda = document.getElementById(isEntrada ? 'ent-modo-moneda' : 'sal-modo-moneda')?.value || 'BS';
+  const metodoVal = !isEntrada ? (document.getElementById('sal-metodo-val')?.value || 'CPP') : 'CPP';
+  const usuarioResp = document.getElementById(isEntrada ? 'ent-usuario' : 'sal-usuario')?.value.trim() || state.currentUser?.usuario || 'TIENDA_DG67';
+  const obs = document.getElementById(isEntrada ? 'ent-obs' : 'sal-obs')?.value.trim() || '';
+
+  const provSel = isEntrada ? document.getElementById('ent-proveedor') : null;
+  const provId = provSel && provSel.value ? parseInt(provSel.value, 10) : null;
+  const provNombre = isEntrada
+    ? (provSel && provSel.selectedIndex > 0 ? provSel.options[provSel.selectedIndex].textContent.trim() : '')
+    : (obs || 'Venta Tienda');
+
+  const lcId = isEntrada ? (document.getElementById('ent-libro-compra-id')?.value || null) : null;
+  const lvId = !isEntrada ? (document.getElementById('sal-libro-ventas-id')?.value || null) : null;
+
+  const subUp = String(subtipo).toUpperCase();
+  const pctIva = isEntrada
+    ? (subUp.includes('AJUSTE') ? 0 : 0.16)
+    : ((subUp === 'VENTA' || subUp.includes('RETIRO')) ? 0.16 : 0);
+
+  const rows = document.querySelectorAll(isEntrada ? '#tbody-items-entrada tr' : '#tbody-items-salida tr');
+  const items = [];
+  let totalUnidades = 0;
+  let totalBs = 0;
+  let totalUsd = 0;
+
+  rows.forEach(r => {
+    const selEl = r.querySelector(isEntrada ? '.ent-prod-select' : '.sal-prod-select');
+    const searchEl = r.querySelector('.prod-code-search');
+    const prodId = selEl?.value ? parseInt(selEl.value, 10) : null;
+    const opt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
+    const searchText = (searchEl?.value || '').trim();
+    const qty = parseFloat(r.querySelector(isEntrada ? '.ent-qty-input' : '.sal-qty-input')?.value || 0);
+    const unitBs = parseFloat(r.querySelector(isEntrada ? '.ent-cost-bs-input' : '.sal-price-bs-input')?.value || 0);
+    const unitUsd = parseFloat(r.querySelector(isEntrada ? '.ent-cost-input' : '.sal-price-usd-input')?.value || 0);
+
+    if (!prodId && !searchText && unitBs <= 0 && unitUsd <= 0) return;
+
+    items.push({
+      producto_id: prodId,
+      codigo: opt?.dataset?.codigo || '',
+      descripcion: opt?.dataset?.desc || '',
+      search_text: searchText,
+      cantidad: Number.isFinite(qty) && qty > 0 ? qty : 1,
+      unit_bs: Number.isFinite(unitBs) ? Number(unitBs.toFixed(2)) : 0,
+      unit_usd: Number.isFinite(unitUsd) ? Number(unitUsd.toFixed(2)) : 0
+    });
+
+    if (prodId && qty > 0) {
+      totalUnidades += qty;
+      const baseBs = qty * unitBs;
+      const baseUsd = qty * unitUsd;
+      totalBs += baseBs * (1 + pctIva);
+      totalUsd += baseUsd * (1 + pctIva);
+    }
+  });
+
+  if (!doc && !provId && !lcId && !lvId && items.length === 0) {
+    showToast('Ingrese al menos el N° de factura o un artículo antes de guardar un avance.', 'warning');
+    return;
+  }
+
+  const body = {
+    id: borradorId ? parseInt(borradorId, 10) : null,
+    tipo,
+    subtipo,
+    numero_documento: doc,
+    nro_control: nroControl,
+    proveedor_id: provId,
+    proveedor_nombre: provNombre,
+    libro_compras_id: lcId ? parseInt(lcId, 10) : null,
+    libro_ventas_id: lvId ? parseInt(lvId, 10) : null,
+    fecha,
+    fecha_factura: fechaFactura,
+    tasa_bcv: tasa,
+    moneda_operacion: modoMoneda,
+    total_items: items.filter(i => i.producto_id).length,
+    total_unidades: Number(totalUnidades.toFixed(2)),
+    total_bs: Number(totalBs.toFixed(2)),
+    total_usd: Number(totalUsd.toFixed(2)),
+    usuario_responsable: usuarioResp,
+    payload: {
+      header: {
+        subtipo, fecha, fecha_factura: fechaFactura, numero_documento: doc, nro_control: nroControl,
+        tasa_bcv: tasa, fecha_tasa_bcv: fechaTasa, modo_moneda: modoMoneda, metodo_val: metodoVal,
+        usuario_responsable: usuarioResp, observaciones: obs, proveedor_id: provId,
+        libro_compras_id: lcId ? parseInt(lcId, 10) : null,
+        libro_ventas_id: lvId ? parseInt(lvId, 10) : null
+      },
+      compraFiscalVinculada: isEntrada ? compraFiscalVinculada : null,
+      ventaFiscalVinculada: !isEntrada ? ventaFiscalVinculada : null,
+      items
+    }
+  };
+
+  const originalHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Guardando avance...';
+  }
+
+  try {
+    const res = await fetch('/api/movimientos/borradores', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'No se pudo guardar el avance');
+
+    const hiddenBor = document.getElementById(isEntrada ? 'ent-borrador-id' : 'sal-borrador-id');
+    if (hiddenBor && data.id) hiddenBor.value = String(data.id);
+
+    const banner = document.getElementById(isEntrada ? 'banner-borrador-entrada-activo' : 'banner-borrador-salida-activo');
+    const bTitle = document.getElementById(isEntrada ? 'banner-borrador-entrada-title' : 'banner-borrador-salida-title');
+    const bSub = document.getElementById(isEntrada ? 'banner-borrador-entrada-sub' : 'banner-borrador-salida-sub');
+    const hora = new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' });
+    if (banner) banner.style.display = 'flex';
+    if (bTitle) bTitle.textContent = `📝 Avance guardado (${doc || ('Borrador #' + data.id)}) — ${hora}`;
+    if (bSub) bSub.textContent = `${body.total_items} artículo(s) respaldados en la nube. Puede continuar ahora o retomarlo más tarde sin afectar el stock.`;
+
+    await cargarBorradoresMovimiento(tipo);
+    if (isEntrada) renderTablasCruceEntradas();
+    else renderTablaCruceSalidasPendientes();
+
+    showToast(`💾 ${data.message || 'Avance guardado correctamente en la nube.'}`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Error guardando avance.', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = originalHtml;
+    }
+  }
+}
+
+async function retomarBorradorMovimiento(borradorId, tipo) {
+  const isEntrada = tipo === 'ENTRADA_COMPRA';
+  let borrador = (borradoresCache[tipo] || []).find(b => Number(b.id) === Number(borradorId));
+  if (!borrador) {
+    await cargarBorradoresMovimiento(tipo);
+    borrador = (borradoresCache[tipo] || []).find(b => Number(b.id) === Number(borradorId));
+  }
+  if (!borrador) {
+    showToast('No se encontró el avance guardado.', 'error');
+    return;
+  }
+
+  if (!state.catalogProducts || state.catalogProducts.length === 0) {
+    await ensureCatalogProducts();
+  }
+
+  let parsed = {};
+  try {
+    parsed = JSON.parse(borrador.payload_json || '{}');
+  } catch (_e) {
+    parsed = {};
+  }
+  const h = parsed.header || {};
+  const items = Array.isArray(parsed.items) ? parsed.items : [];
+
+  resetForm(isEntrada ? 'form-entrada' : 'form-salida', false);
+
+  if (isEntrada) {
+    if (document.getElementById('ent-borrador-id')) document.getElementById('ent-borrador-id').value = String(borrador.id);
+    if (document.getElementById('ent-subtipo') && h.subtipo) document.getElementById('ent-subtipo').value = h.subtipo;
+    if (document.getElementById('ent-proveedor') && h.proveedor_id) document.getElementById('ent-proveedor').value = String(h.proveedor_id);
+    if (document.getElementById('ent-factura')) document.getElementById('ent-factura').value = h.numero_documento || borrador.numero_documento || '';
+    if (document.getElementById('ent-control')) document.getElementById('ent-control').value = h.nro_control || borrador.nro_control || '00-';
+    if (document.getElementById('ent-fecha-factura') && h.fecha_factura) document.getElementById('ent-fecha-factura').value = h.fecha_factura;
+    if (document.getElementById('ent-fecha') && h.fecha) document.getElementById('ent-fecha').value = h.fecha;
+    if (document.getElementById('ent-tasa') && h.tasa_bcv) document.getElementById('ent-tasa').value = Number(h.tasa_bcv).toFixed(4);
+    if (document.getElementById('ent-fecha-tasa') && h.fecha_tasa_bcv) document.getElementById('ent-fecha-tasa').value = h.fecha_tasa_bcv;
+    if (document.getElementById('ent-modo-moneda') && h.modo_moneda) document.getElementById('ent-modo-moneda').value = h.modo_moneda;
+    if (document.getElementById('ent-usuario') && h.usuario_responsable) document.getElementById('ent-usuario').value = h.usuario_responsable;
+    if (document.getElementById('ent-obs')) document.getElementById('ent-obs').value = h.observaciones || '';
+
+    if (parsed.compraFiscalVinculada && parsed.compraFiscalVinculada.libro_compra_id) {
+      compraFiscalVinculada = parsed.compraFiscalVinculada;
+      if (document.getElementById('ent-libro-compra-id')) {
+        document.getElementById('ent-libro-compra-id').value = String(compraFiscalVinculada.libro_compra_id);
+      }
+      const bannerLc = document.getElementById('banner-entrada-vinculada-lc');
+      const titleLc = document.getElementById('banner-entrada-vinculada-title');
+      const subLc = document.getElementById('banner-entrada-vinculada-sub');
+      if (bannerLc) bannerLc.style.display = 'block';
+      if (titleLc) titleLc.innerHTML = `🔗 Vinculando Entrada con Factura #${escapeHtml(compraFiscalVinculada.nro_factura || '')} de ${escapeHtml(compraFiscalVinculada.razon_social || '')}`;
+      if (subLc) subLc.innerHTML = `Monto Fiscal a Cuadrar al Espejo: <strong>Bs. ${fmtBs(compraFiscalVinculada.total_bs || 0)} ($${Number(compraFiscalVinculada.total_usd || 0).toFixed(2)} USD)</strong> • Base: Bs. ${fmtBs(compraFiscalVinculada.base_bs || 0)} • IVA: Bs. ${fmtBs(compraFiscalVinculada.iva_bs || 0)}.`;
+    }
+
+    if (items.length > 0) {
+      items.forEach(it => addEntryRow(it));
+    } else {
+      addEntryRow();
+    }
+
+    const banner = document.getElementById('banner-borrador-entrada-activo');
+    const bTitle = document.getElementById('banner-borrador-entrada-title');
+    const bSub = document.getElementById('banner-borrador-entrada-sub');
+    if (banner) banner.style.display = 'flex';
+    if (bTitle) bTitle.textContent = `📝 Retomando Avance: ${borrador.numero_documento || ('Borrador #' + borrador.id)}`;
+    if (bSub) bSub.textContent = `${items.length} línea(s) cargadas desde la nube. Complete los artículos restantes y presione "Registrar Entrada en Almacén" o vuelva a "Guardar Avance".`;
+
+    calculateEntryTotals(true);
+    renderPanelBorradores('ENTRADA_COMPRA');
+    document.getElementById('form-entrada')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else {
+    if (document.getElementById('sal-borrador-id')) document.getElementById('sal-borrador-id').value = String(borrador.id);
+    if (document.getElementById('sal-subtipo') && h.subtipo) document.getElementById('sal-subtipo').value = h.subtipo;
+    if (document.getElementById('sal-metodo-val') && h.metodo_val) document.getElementById('sal-metodo-val').value = h.metodo_val;
+    if (document.getElementById('sal-fecha') && h.fecha) document.getElementById('sal-fecha').value = h.fecha;
+    if (document.getElementById('sal-factura')) document.getElementById('sal-factura').value = h.numero_documento || borrador.numero_documento || '';
+    if (document.getElementById('sal-control')) document.getElementById('sal-control').value = h.nro_control || borrador.nro_control || 'Z0A0000176';
+    if (document.getElementById('sal-modo-moneda') && h.modo_moneda) document.getElementById('sal-modo-moneda').value = h.modo_moneda;
+    if (document.getElementById('sal-tasa') && h.tasa_bcv) document.getElementById('sal-tasa').value = Number(h.tasa_bcv).toFixed(4);
+    if (document.getElementById('sal-fecha-tasa') && h.fecha_tasa_bcv) document.getElementById('sal-fecha-tasa').value = h.fecha_tasa_bcv;
+    if (document.getElementById('sal-usuario') && h.usuario_responsable) document.getElementById('sal-usuario').value = h.usuario_responsable;
+    if (document.getElementById('sal-obs')) document.getElementById('sal-obs').value = h.observaciones || '';
+
+    if (parsed.ventaFiscalVinculada && parsed.ventaFiscalVinculada.reporte_z_id) {
+      ventaFiscalVinculada = parsed.ventaFiscalVinculada;
+      if (document.getElementById('sal-libro-ventas-id')) {
+        document.getElementById('sal-libro-ventas-id').value = String(ventaFiscalVinculada.reporte_z_id);
+      }
+      const bannerZ = document.getElementById('banner-salida-vinculada-z');
+      const txtZ = document.getElementById('banner-salida-vinculada-texto');
+      if (bannerZ && txtZ) {
+        bannerZ.style.display = 'flex';
+        const metaZ = ventaFiscalVinculada.total_z_bs > 0
+          ? ` • Saldo Libro Ventas: Bs. ${fmtBs(ventaFiscalVinculada.saldo_restante_z_bs)}`
+          : '';
+        txtZ.innerHTML = `Factura Fiscal <strong>#${escapeHtml(ventaFiscalVinculada.factura_numero || '')}</strong> vinculada al Reporte Z <strong>${escapeHtml(ventaFiscalVinculada.numero_reporte_z || '')}</strong>${metaZ}`;
+      }
+    }
+
+    if (items.length > 0) {
+      items.forEach(it => addExitRow(it));
+    } else {
+      addExitRow();
+    }
+
+    const banner = document.getElementById('banner-borrador-salida-activo');
+    const bTitle = document.getElementById('banner-borrador-salida-title');
+    const bSub = document.getElementById('banner-borrador-salida-sub');
+    if (banner) banner.style.display = 'flex';
+    if (bTitle) bTitle.textContent = `📝 Retomando Avance: ${borrador.numero_documento || ('Borrador #' + borrador.id)}`;
+    if (bSub) bSub.textContent = `${items.length} línea(s) cargadas desde la nube. Complete los repuestos restantes y presione "Registrar Venta / Salida" o vuelva a "Guardar Avance".`;
+
+    calculateExitTotals(true);
+    renderPanelBorradores('SALIDA_VENTA');
+    document.getElementById('form-salida')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  showToast(`▶️ Avance "${borrador.numero_documento || ('#' + borrador.id)}" restaurado con ${items.length} línea(s).`, 'info');
+}
+
+async function eliminarBorradorMovimiento(borradorId, tipo) {
+  if (!confirm('¿Eliminar este avance guardado? Esta acción no afecta el inventario ni los libros fiscales.')) return;
+  try {
+    const res = await fetch(`/api/movimientos/borradores/${borradorId}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('Error eliminando borrador');
+    const isEntrada = tipo === 'ENTRADA_COMPRA';
+    const hiddenEl = document.getElementById(isEntrada ? 'ent-borrador-id' : 'sal-borrador-id');
+    if (hiddenEl && Number(hiddenEl.value) === Number(borradorId)) {
+      hiddenEl.value = '';
+      const banner = document.getElementById(isEntrada ? 'banner-borrador-entrada-activo' : 'banner-borrador-salida-activo');
+      if (banner) banner.style.display = 'none';
+    }
+    await cargarBorradoresMovimiento(tipo);
+    if (isEntrada) renderTablasCruceEntradas();
+    else renderTablaCruceSalidasPendientes();
+    showToast('🗑️ Avance guardado eliminado.', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+window.cargarBorradoresMovimiento = cargarBorradoresMovimiento;
+window.guardarBorradorMovimiento = guardarBorradorMovimiento;
+window.retomarBorradorMovimiento = retomarBorradorMovimiento;
+window.eliminarBorradorMovimiento = eliminarBorradorMovimiento;
 
 function desvincularSalidaLibroVentas() {
   const fZId = document.getElementById('sal-libro-ventas-id');
