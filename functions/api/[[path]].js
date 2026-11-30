@@ -1936,31 +1936,6 @@ export async function onRequest(context) {
       return jsonResponse(res);
     }
 
-    if (path.startsWith('/api/movimientos/') && method === 'GET') {
-      const id = path.split('/')[3];
-      const [hdr, dtl] = await Promise.all([
-        db.execute({
-          sql: `SELECT m.*, COALESCE(pr.razon_social, 'CLIENTE / GENERAL') as proveedor_nombre, COALESCE(pr.rif, '-') as proveedor_rif
-                FROM movimientos m LEFT JOIN proveedores pr ON m.proveedor_id = pr.id WHERE m.id = ?`,
-          args: [id]
-        }),
-        db.execute({
-          sql: `SELECT md.*, p.codigo, p.descripcion, p.unidad_medida
-                FROM movimiento_detalles md JOIN productos p ON md.producto_id = p.id WHERE md.movimiento_id = ?`,
-          args: [id]
-        })
-      ]);
-      const hRow = hdr.rows[0] || null;
-      return jsonResponse({
-        header: hRow ? {
-          ...hRow,
-          leyenda_tasa_bcv: `Tasa Oficial BCV al ${hRow.fecha_tasa_bcv || hRow.fecha}: Bs. ${Number(hRow.tasa_bcv || 0).toFixed(2)}`
-        } : null,
-        detalles: dtl.rows,
-        items: dtl.rows
-      });
-    }
-
     // ----------------------------------------------------
     // BORRADORES / AVANCES GUARDADOS DE ENTRADAS Y SALIDAS
     // ----------------------------------------------------
@@ -2112,6 +2087,31 @@ export async function onRequest(context) {
       if (!borradorId) return jsonResponse({ error: 'ID de borrador inválido.' }, 400);
       await db.execute({ sql: "DELETE FROM movimientos_borradores WHERE id = ?", args: [borradorId] });
       return jsonResponse({ success: true, deleted: borradorId });
+    }
+
+    if (path.startsWith('/api/movimientos/') && path !== '/api/movimientos/borradores' && method === 'GET') {
+      const id = path.split('/')[3];
+      const [hdr, dtl] = await Promise.all([
+        db.execute({
+          sql: `SELECT m.*, COALESCE(pr.razon_social, 'CLIENTE / GENERAL') as proveedor_nombre, COALESCE(pr.rif, '-') as proveedor_rif
+                FROM movimientos m LEFT JOIN proveedores pr ON m.proveedor_id = pr.id WHERE m.id = ?`,
+          args: [id]
+        }),
+        db.execute({
+          sql: `SELECT md.*, p.codigo, p.descripcion, p.unidad_medida
+                FROM movimiento_detalles md JOIN productos p ON md.producto_id = p.id WHERE md.movimiento_id = ?`,
+          args: [id]
+        })
+      ]);
+      const hRow = hdr.rows[0] || null;
+      return jsonResponse({
+        header: hRow ? {
+          ...hRow,
+          leyenda_tasa_bcv: `Tasa Oficial BCV al ${hRow.fecha_tasa_bcv || hRow.fecha}: Bs. ${Number(hRow.tasa_bcv || 0).toFixed(2)}`
+        } : null,
+        detalles: dtl.rows,
+        items: dtl.rows
+      });
     }
 
     // ----------------------------------------------------
