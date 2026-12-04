@@ -2525,6 +2525,47 @@ async function isPeriodoDeclarado(periodo, db) {
   return false;
 }
 
+// Forma 30 SENIAT: débito/crédito = Σ(base por alícuota) × alícuota, TRUNCADO a céntimos
+// (criterio del portal SENIAT). Aritmética entera en céntimos para evitar errores de coma flotante.
+async function totalesLibroForma30(dbConn, tabla, periodo) {
+  const r = await dbConn.execute({
+    sql: `SELECT COALESCE(alicuota, 0.16) as alicuota, COALESCE(SUM(base_imponible_bs), 0) as base
+          FROM ${tabla} WHERE periodo = ? GROUP BY COALESCE(alicuota, 0.16)`,
+    args: [periodo]
+  });
+  let baseCents = 0;
+  let ivaCents = 0;
+  for (const row of r.rows) {
+    const bc = Math.round(Number(row.base || 0) * 100);
+    let alic = Number(row.alicuota || 0);
+    if (alic > 1) alic = alic / 100;
+    const alicBp = Math.round(alic * 10000); // 0.16 -> 1600 puntos básicos
+    baseCents += bc;
+    ivaCents += Math.trunc((bc * alicBp) / 10000);
+  }
+  return { baseCents, ivaCents };
+}
+
+async function liquidarForma30(dbConn, periodo, excAntBs) {
+  const [v, c] = await Promise.all([
+    totalesLibroForma30(dbConn, 'libro_ventas', periodo),
+    totalesLibroForma30(dbConn, 'libro_compras', periodo)
+  ]);
+  const excAntCents = Math.round(Number(excAntBs || 0) * 100);
+  const totCredCents = c.ivaCents + excAntCents;
+  const saldoCents = v.ivaCents - totCredCents;
+  return {
+    vBase: v.baseCents / 100,
+    vDeb: v.ivaCents / 100,
+    cBase: c.baseCents / 100,
+    cCred: c.ivaCents / 100,
+    excAnt: excAntCents / 100,
+    totCred: totCredCents / 100,
+    aPagar: saldoCents > 0 ? saldoCents / 100 : 0,
+    excSig: saldoCents < 0 ? -saldoCents / 100 : 0
+  };
+}
+
 // Helper: Recalcula la Declaración Forma 30 para un período fiscal
 async function recalculateDeclaracionIva(periodo) {
   try {
@@ -2536,8 +2577,6 @@ async function recalculateDeclaracionIva(periodo) {
             FROM libro_ventas WHERE periodo = ?`,
       args: [periodo]
     });
-    const vBase = Number(vRes.rows[0]?.total_base || 0);
-    const vIva = Number(vRes.rows[0]?.total_iva || 0);
     const vDias = Number(vRes.rows[0]?.total_dias || 0);
 
     const cRes = await db.execute({
@@ -2549,8 +2588,6 @@ async function recalculateDeclaracionIva(periodo) {
             FROM libro_compras WHERE periodo = ?`,
       args: [periodo]
     });
-    const cBase = Number(cRes.rows[0]?.total_base || 0);
-    const cIva = Number(cRes.rows[0]?.total_iva || 0);
     const cRet = Number(cRes.rows[0]?.total_retenido || 0);
     const cFacs = Number(cRes.rows[0]?.total_facs || 0);
 
@@ -2563,17 +2600,11 @@ async function recalculateDeclaracionIva(periodo) {
       excedenteAnterior = Number(prevRes.rows[0].excedente_siguiente_bs);
     }
 
-    const creditoTotalDeducible = cIva + excedenteAnterior;
-    let impuestoAPagar = 0.0;
-    let excedenteSiguiente = 0.0;
-
-    if (vIva > creditoTotalDeducible) {
-      impuestoAPagar = Number((vIva - creditoTotalDeducible).toFixed(2));
-      excedenteSiguiente = 0.0;
-    } else {
-      impuestoAPagar = 0.0;
-      excedenteSiguiente = Number((creditoTotalDeducible - vIva).toFixed(2));
-    }
+    const liq = await liquidarForma30(db, periodo, excedenteAnterior);
+    const vBase = liq.vBase, vIva = liq.vDeb, cBase = liq.cBase, cIva = liq.cCred;
+    excedenteAnterior = liq.excAnt;
+    const impuestoAPagar = liq.aPagar;
+    const excedenteSiguiente = liq.excSig;
 
     await db.execute({
       sql: `INSERT INTO declaraciones_iva 
@@ -3527,19 +3558,13 @@ app.put('/api/fiscal/declaraciones/:periodo/estatus', async (req, res) => {
       })
     ]);
 
-    const vBase = Number(ventasRes.rows[0]?.ventas_base || 0);
-    const vDeb = Number(ventasRes.rows[0]?.debito_fiscal || 0);
-    const cBase = Number(comprasRes.rows[0]?.compras_base || 0);
-    const cCred = Number(comprasRes.rows[0]?.credito_fiscal || 0);
     const cRet = Number(comprasRes.rows[0]?.iva_retenido || 0);
     const totalFac = Number(comprasRes.rows[0]?.total_facturas || 0);
     const totalDias = Number(ventasRes.rows[0]?.dias_ventas || 0);
 
-    const excAnt = Number(declPrev.rows[0]?.excedente_siguiente_bs || 0);
-    const totCred = cCred + excAnt + cRet;
-    const saldo = vDeb - totCred;
-    const aPagar = saldo > 0 ? Number(saldo.toFixed(2)) : 0;
-    const excSig = saldo < 0 ? Number(Math.abs(saldo).toFixed(2)) : 0;
+    // Las retenciones de IVA practicadas a proveedores (agente de retención) NO son crédito fiscal en la Forma 30.
+    const { vBase, vDeb, cBase, cCred, excAnt, aPagar, excSig } =
+      await liquidarForma30(db, periodo, declPrev.rows[0]?.excedente_siguiente_bs);
 
     await db.execute({
       sql: `UPDATE declaraciones_iva 
