@@ -2614,35 +2614,49 @@ async function isPeriodoDeclarado(periodo, db) {
   return esPeriodoSoloLectura(periodo, db);
 }
 
-// Forma 30 SENIAT: débito/crédito = Σ(base por alícuota) × alícuota, TRUNCADO a céntimos
-// (criterio del portal SENIAT). Aritmética entera en céntimos para evitar errores de coma flotante.
+// Forma 30 SENIAT: débito/crédito = Σ(base por alícuota normalizada) × alícuota, TRUNCADO a céntimos
+// (criterio del portal SENIAT). Normaliza 16 y 0.16 en un solo grupo antes de truncar (aritmética entera).
 async function totalesLibroForma30(dbConn, tabla, periodo) {
   const r = await dbConn.execute({
-    sql: `SELECT COALESCE(alicuota, 0.16) as alicuota, COALESCE(SUM(base_imponible_bs), 0) as base
-          FROM ${tabla} WHERE periodo = ? GROUP BY COALESCE(alicuota, 0.16)`,
+    sql: `SELECT COALESCE(alicuota, 0.16) as alicuota, COALESCE(base_imponible_bs, 0) as base
+          FROM ${tabla} WHERE periodo = ?`,
     args: [periodo]
   });
+  const porAlicuotaBp = new Map();
   let baseCents = 0;
-  let ivaCents = 0;
-  for (const row of r.rows) {
+  for (const row of (r.rows || [])) {
     const bc = Math.round(Number(row.base || 0) * 100);
-    let alic = Number(row.alicuota || 0);
+    if (bc === 0) continue;
+    let alic = Number(row.alicuota ?? 0.16);
+    if (!Number.isFinite(alic) || alic < 0) alic = 0;
     if (alic > 1) alic = alic / 100;
-    const alicBp = Math.round(alic * 10000); // 0.16 -> 1600 puntos básicos
+    const alicBp = Math.round(alic * 10000); // 0.16 y 16 -> 1600 puntos básicos unificados
+    porAlicuotaBp.set(alicBp, (porAlicuotaBp.get(alicBp) || 0) + bc);
     baseCents += bc;
-    ivaCents += Math.trunc((bc * alicBp) / 10000);
+  }
+  let ivaCents = 0;
+  for (const [alicBp, grupoBaseCents] of porAlicuotaBp.entries()) {
+    ivaCents += Math.trunc((grupoBaseCents * alicBp) / 10000);
   }
   return { baseCents, ivaCents };
 }
 
-async function liquidarForma30(dbConn, periodo, excAntBs) {
-  const [v, c] = await Promise.all([
+async function liquidarForma30(dbConn, periodo, excAntBs, retIvaClientesBs = null) {
+  const [v, c, retRes] = await Promise.all([
     totalesLibroForma30(dbConn, 'libro_ventas', periodo),
-    totalesLibroForma30(dbConn, 'libro_compras', periodo)
+    totalesLibroForma30(dbConn, 'libro_compras', periodo),
+    retIvaClientesBs === null
+      ? dbConn.execute({ sql: 'SELECT COALESCE(iva_retenido_bs, 0) as ret FROM declaraciones_iva WHERE periodo = ? LIMIT 1', args: [periodo] }).catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [{ ret: retIvaClientesBs }] })
   ]);
   const excAntCents = Math.round(Number(excAntBs || 0) * 100);
+  const retClientesCents = Math.max(0, Math.round(Number(retRes.rows?.[0]?.ret || 0) * 100));
   const totCredCents = c.ivaCents + excAntCents;
-  const saldoCents = v.ivaCents - totCredCents;
+  const cuotaTributariaCents = Math.max(0, v.ivaCents - totCredCents); // Casilla 53
+  const excSigCents = Math.max(0, totCredCents - v.ivaCents);          // Casilla 60
+  const retAplicadasCents = Math.min(cuotaTributariaCents, retClientesCents); // Casilla 55
+  const retNoAplicadasCents = Math.max(0, retClientesCents - retAplicadasCents); // Casilla 67
+  const aPagarCents = Math.max(0, cuotaTributariaCents - retAplicadasCents);  // Casilla 90
   return {
     vBase: v.baseCents / 100,
     vDeb: v.ivaCents / 100,
@@ -2650,8 +2664,12 @@ async function liquidarForma30(dbConn, periodo, excAntBs) {
     cCred: c.ivaCents / 100,
     excAnt: excAntCents / 100,
     totCred: totCredCents / 100,
-    aPagar: saldoCents > 0 ? saldoCents / 100 : 0,
-    excSig: saldoCents < 0 ? -saldoCents / 100 : 0
+    cuotaTributaria: cuotaTributariaCents / 100,
+    retClientes: retClientesCents / 100,
+    retAplicadas: retAplicadasCents / 100,
+    retNoAplicadas: retNoAplicadasCents / 100,
+    aPagar: aPagarCents / 100,
+    excSig: excSigCents / 100
   };
 }
 
