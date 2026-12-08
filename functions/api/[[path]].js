@@ -3950,7 +3950,7 @@ export async function onRequest(context) {
 
     if (path === '/api/fiscal/calendario' && method === 'GET') {
       const cal = await asegurarCalendarioFiscal(db);
-      return json(cal);
+      return jsonResponse(cal);
     }
 
     if (path === '/api/fiscal/declaraciones-iva' && method === 'GET') {
