@@ -1,4 +1,5 @@
 import { createClient } from '@libsql/client/web';
+import { extraerFacturaConGeminiVision } from '../lib/vision_facturas.js';
 import { 
   conciliarReporteZ, 
   conciliarTodosReportesZ, 
@@ -3977,6 +3978,33 @@ export async function onRequest(context) {
           ? `Período ${periodo} declarado y cerrado ante el SENIAT. Libros bloqueados en modo consulta.`
           : `Período ${periodo} reabierto para ajustes.`
       });
+    }
+
+    if (path === '/api/fiscal/ia-status' && method === 'GET') {
+      const apiKey = env?.GEMINI_API_KEY || '';
+      return jsonResponse({
+        ok: true,
+        vision_activa: Boolean(apiKey && String(apiKey).trim()),
+        proveedor: 'Gemini 2.5 Flash Vision'
+      });
+    }
+
+    if (path === '/api/fiscal/extraer-factura-ia' && method === 'POST') {
+      const apiKey = env?.GEMINI_API_KEY || '';
+      if (!apiKey || !String(apiKey).trim()) {
+        return jsonResponse({
+          ok: false,
+          configured: false,
+          error: 'GEMINI_API_KEY no configurada en Cloudflare Pages.'
+        }, 503);
+      }
+      const body = await request.json();
+      const result = await extraerFacturaConGeminiVision({
+        imageBase64: body?.imageBase64,
+        mimeType: body?.mimeType || 'image/jpeg',
+        apiKey
+      });
+      return jsonResponse(result, result.ok ? 200 : 502);
     }
 
     if (path === '/api/fiscal/calendario' && method === 'GET') {

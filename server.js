@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import compression from 'compression';
 import { createClient } from '@libsql/client';
+import { extraerFacturaConGeminiVision } from './functions/lib/vision_facturas.js';
 import xlsxPkg from 'xlsx';
 const XLSX = xlsxPkg.utils ? xlsxPkg : (xlsxPkg.default || xlsxPkg);
 import {
@@ -2312,6 +2313,37 @@ app.get('/api/fiscal/libro-ventas', async (req, res) => {
 });
 
 // 10.2.9 Calendario Fiscal Corrido (Fuente Única de Verdad — America/Caracas)
+app.get('/api/fiscal/ia-status', (req, res) => {
+  const apiKey = process.env.GEMINI_API_KEY || '';
+  res.json({
+    ok: true,
+    vision_activa: Boolean(apiKey && String(apiKey).trim()),
+    proveedor: 'Gemini 2.5 Flash Vision'
+  });
+});
+
+app.post('/api/fiscal/extraer-factura-ia', async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY || '';
+    if (!apiKey || !String(apiKey).trim()) {
+      return res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'GEMINI_API_KEY no configurada en el servidor local (.env).'
+      });
+    }
+    const result = await extraerFacturaConGeminiVision({
+      imageBase64: req.body?.imageBase64,
+      mimeType: req.body?.mimeType || 'image/jpeg',
+      apiKey
+    });
+    res.status(result.ok ? 200 : 502).json(result);
+  } catch (error) {
+    console.error('Error en /api/fiscal/extraer-factura-ia:', error);
+    res.status(500).json({ ok: false, configured: true, error: error.message });
+  }
+});
+
 app.get('/api/fiscal/calendario', async (req, res) => {
   try {
     const cal = await asegurarCalendarioFiscal(db);

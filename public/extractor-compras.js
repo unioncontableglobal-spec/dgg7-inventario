@@ -9,6 +9,36 @@ let stagingFacturasCompras = [];
 let proveedoresCache = [];
 let tasaBcvExtractor = 889.58;
 let currentDetailIndex = null;
+let iaVisionActiva = false;
+
+async function verificarEstadoIAVision() {
+  try {
+    const res = await fetch('/api/fiscal/ia-status');
+    if (res.ok) {
+      const data = await safeParseJsonExtractor(res);
+      iaVisionActiva = Boolean(data?.vision_activa);
+    } else {
+      iaVisionActiva = false;
+    }
+  } catch (e) {
+    iaVisionActiva = false;
+  }
+  const badge = document.getElementById('badge-ia-vision-status');
+  if (badge) {
+    if (iaVisionActiva) {
+      badge.textContent = '✨ IA Visión Gemini ACTIVA (v5.0)';
+      badge.style.background = 'rgba(16, 185, 129, 0.25)';
+      badge.style.color = '#d1fae5';
+      badge.style.borderColor = '#34d399';
+    } else {
+      badge.textContent = '⚙️ IA Visión lista • Pendiente API Key (OCR local)';
+      badge.style.background = 'rgba(245, 158, 11, 0.25)';
+      badge.style.color = '#fef3c7';
+      badge.style.borderColor = '#fbbf24';
+    }
+  }
+  return iaVisionActiva;
+}
 
 function getPeriodoActivoDefaultExtractor() {
   const selStaging = document.getElementById('staging-periodo-select')?.value;
@@ -154,7 +184,7 @@ window.precargarFacturaDisbatteryPendiente = precargarFacturaDisbatteryPendiente
 
 // Abrir Modal de Carga Masiva
 async function abrirModalCargaMasivaPDF() {
-  await initExtractorCompras();
+  await Promise.all([initExtractorCompras(), verificarEstadoIAVision()]);
   const modal = document.getElementById('modal-carga-masiva-facturas-pdf');
   if (!modal) return;
   modal.style.display = 'flex';
@@ -255,7 +285,81 @@ async function renderizarPaginaParaOCR(pdf, pageNum) {
   return canvas;
 }
 
-// Procesar Lote de Archivos PDF (Soporte Multipágina + OCR Real para Facturas Escaneadas)
+async function renderizarPaginaParaIAVision(pdf, pageNum) {
+  const page = await pdf.getPage(pageNum);
+  const vpBase = page.getViewport({ scale: 1.0 });
+  const targetWidth = 1600;
+  const scale = Math.max(1.4, Math.min(2.2, targetWidth / Math.max(vpBase.width, 1)));
+  const viewport = page.getViewport({ scale });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas.toDataURL('image/jpeg', 0.86);
+}
+
+function construirFacturaDesdeIAVision(ia, nombreEtiqueta, file, pageNum, totalPages, periodoActual) {
+  let rif = String(ia.rif || '').trim().toUpperCase();
+  let razonSocial = String(ia.razon_social || '').trim();
+
+  // Enriquecer con razón social oficial del catálogo si el RIF coincide
+  if (rif && Array.isArray(proveedoresCache)) {
+    const rifKey = rif.replace(/[-\s]/g, '');
+    const prov = proveedoresCache.find(p => String(p.rif || '').replace(/[-\s]/g, '').toUpperCase() === rifKey);
+    if (prov && prov.razon_social) razonSocial = prov.razon_social;
+  }
+
+  const baseBs = Number(ia.base_imponible_bs || 0);
+  const ivaBs = Number(ia.iva_bs || 0);
+  const totBs = Number(ia.total_bs || 0);
+  const tasa = Number(ia.tasa_bcv || tasaBcvExtractor || 889.58);
+  const baseUsd = tasa > 0 ? Number((baseBs / tasa).toFixed(2)) : 0;
+  const totUsd = tasa > 0 ? Number((totBs / tasa).toFixed(2)) : 0;
+  const alertas = [];
+
+  if (!rif) alertas.push('⚠️ RIF del proveedor no detectado — verifica en el visor PDF.');
+  if (!ia.nro_factura) alertas.push('⚠️ N° de Factura no detectado — verifica en el visor PDF.');
+  if (!ia.fecha) alertas.push('⚠️ Fecha de emisión no detectada — verifica en el visor PDF.');
+  if (totBs <= 0) alertas.push('⚠️ Montos en Bs. no detectados — verifica en el visor PDF.');
+  if (ia.es_manuscrita) alertas.push('✍️ Factura manuscrita leída con IA Visión — confirma montos en el visor.');
+  if (ia.notas) alertas.push(`ℹ️ IA: ${ia.notas}`);
+
+  const camposOk = Boolean(rif && ia.nro_factura && ia.fecha && totBs > 0);
+  const estado = (camposOk && !ia.es_manuscrita && (ia.confianza || 90) >= 75) ? 'LISTO' : (camposOk ? 'ADVERTENCIA' : 'REVISAR');
+
+  return {
+    id: `ia-${Date.now()}-${pageNum}-${Math.random().toString(36).substr(2, 5)}`,
+    archivo_nombre: nombreEtiqueta,
+    file: file,
+    pagina: pageNum,
+    total_paginas: totalPages,
+    periodo: periodoActual,
+    fecha: ia.fecha || '',
+    rif,
+    razon_social: razonSocial,
+    nro_factura: String(ia.nro_factura || '').trim(),
+    nro_control: String(ia.nro_control || '').trim(),
+    tipo_servicio: ia.tipo_servicio || 'MERCANCIA_REPUESTOS',
+    aplica_inventario: ia.aplica_inventario !== undefined ? Number(ia.aplica_inventario) : 1,
+    base_imponible_bs: baseBs,
+    alicuota: Number(ia.alicuota) === 0 ? 0.0 : 16.0,
+    iva_bs: ivaBs,
+    total_bs: totBs,
+    base_imponible_divisa: baseUsd,
+    total_divisa: totUsd,
+    tasa_bcv: tasa,
+    estado_validacion: estado,
+    alertas,
+    asentado: false
+  };
+}
+
+// Procesar Lote de Archivos PDF (IA Visión Gemini prioritaria + fallback OCR/Texto)
 async function procesarArchivosPDFMasivos(fileList) {
   if (!fileList || fileList.length === 0) return;
   const files = Array.from(fileList).filter(f => f.name.toLowerCase().endsWith('.pdf'));
@@ -264,10 +368,11 @@ async function procesarArchivosPDFMasivos(fileList) {
     return;
   }
 
-  // Asegurar catálogo de proveedores y tasa actualizados antes de analizar
+  // Asegurar catálogo de proveedores, tasa y estado de IA Visión actualizados
   if (!Array.isArray(proveedoresCache) || proveedoresCache.length === 0) {
     await initExtractorCompras();
   }
+  await verificarEstadoIAVision();
 
   const progressBar = document.getElementById('staging-progress-bar');
   const progressCont = document.getElementById('staging-progress-container');
@@ -277,6 +382,7 @@ async function procesarArchivosPDFMasivos(fileList) {
   if (progressBar) progressBar.style.width = '5%';
 
   let totalFacturasAgregadas = 0;
+  let totalLeidasIA = 0;
   let totalLeidasOCR = 0;
   const periodoActual = getPeriodoActivoDefaultExtractor();
   let ocrWorker = null;
@@ -289,12 +395,78 @@ async function procesarArchivosPDFMasivos(fileList) {
 
       try {
         const { pdf, paginas, totalPages } = await extraerPaginasDeArchivoPDF(file);
-        const requiereOCR = paginas.some(p => !p.hasDigitalText);
 
-        // Inicializar un único worker OCR (español) solo si el PDF contiene páginas escaneadas sin texto digital
+        // MODO 1 (ÓPTIMO): IA Visión Gemini activa -> procesa 3 páginas en paralelo en ~2s cada una
+        if (iaVisionActiva) {
+          const CONCURRENCIA = 3;
+          const resultadosPaginas = new Array(paginas.length);
+          let completadas = 0;
+
+          for (let start = 0; start < paginas.length; start += CONCURRENCIA) {
+            const slice = paginas.slice(start, start + CONCURRENCIA);
+            if (progressText) {
+              progressText.textContent = `✨ IA Visión leyendo páginas ${start + 1}–${Math.min(start + slice.length, totalPages)} de ${totalPages}: ${file.name}...`;
+            }
+
+            await Promise.all(slice.map(async (pag, localIdx) => {
+              const pIdx = start + localIdx;
+              const pageNum = pag.pageNum;
+              const nombreEtiqueta = totalPages > 1 ? `${file.name} (Pág. ${pageNum}/${totalPages})` : file.name;
+              let facturaData = null;
+
+              try {
+                const imgDataUrl = await renderizarPaginaParaIAVision(pdf, pageNum);
+                const res = await fetch('/api/fiscal/extraer-factura-ia', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ imageBase64: imgDataUrl, mimeType: 'image/jpeg' })
+                });
+                const iaResp = await safeParseJsonExtractor(res);
+                if (res.ok && iaResp.ok && iaResp.factura) {
+                  facturaData = construirFacturaDesdeIAVision(iaResp.factura, nombreEtiqueta, file, pageNum, totalPages, periodoActual);
+                  totalLeidasIA++;
+                } else if (pag.hasDigitalText) {
+                  facturaData = analizarTextoFacturaSENIAT(pag.text, nombreEtiqueta, file, periodoActual, tasaBcvExtractor, pageNum, totalPages, { origen: 'DIGITAL' });
+                } else {
+                  facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
+                    `⚠️ IA Visión no pudo leer esta página (${iaResp.error || 'reintentar'}). Completa mirando el visor PDF.`);
+                }
+              } catch (iaErr) {
+                facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
+                  `⚠️ Error consultando IA Visión: ${iaErr.message}. Completa mirando el visor PDF.`);
+              }
+
+              completadas++;
+              if (progressBar) {
+                const pct = Math.round(((fIdx + completadas / totalPages) / files.length) * 100);
+                progressBar.style.width = `${pct}%`;
+              }
+              resultadosPaginas[pIdx] = facturaData;
+            }));
+          }
+
+          // Registrar en orden exacto de página (1..N) y verificar duplicados
+          for (const facturaData of resultadosPaginas) {
+            if (!facturaData) continue;
+            const existeEnStaging = Boolean(facturaData.rif && facturaData.nro_factura) && stagingFacturasCompras.some(item =>
+              item.rif === facturaData.rif && item.nro_factura === facturaData.nro_factura
+            );
+            if (existeEnStaging) {
+              facturaData.alertas.push('⚠️ Factura repetida en la bandeja de carga.');
+              if (facturaData.estado_validacion === 'LISTO') facturaData.estado_validacion = 'ADVERTENCIA';
+            }
+            await chequearDuplicadoFiscal(facturaData);
+            stagingFacturasCompras.push(facturaData);
+            totalFacturasAgregadas++;
+          }
+          continue;
+        }
+
+        // MODO 2 (RESPALDO): Sin API Key de Gemini -> Texto Digital o OCR local Tesseract.js
+        const requiereOCR = paginas.some(p => !p.hasDigitalText);
         if (requiereOCR && !ocrWorker && !ocrUnavailableReason) {
           try {
-            if (progressText) progressText.textContent = `🔍 Preparando motor de lectura óptica (OCR) para páginas escaneadas...`;
+            if (progressText) progressText.textContent = `🔍 Preparando motor de lectura óptica local (OCR)...`;
             const TesseractLib = await cargarTesseractDinamico();
             ocrWorker = await TesseractLib.createWorker('spa');
           } catch (ocrInitErr) {
@@ -311,7 +483,7 @@ async function procesarArchivosPDFMasivos(fileList) {
           if (progressText) {
             progressText.textContent = pag.hasDigitalText
               ? `Procesando texto digital (${pIdx + 1}/${totalPages}): ${nombreEtiqueta}...`
-              : `🔍 Leyendo factura escaneada con OCR (${pIdx + 1}/${totalPages}): ${nombreEtiqueta}...`;
+              : `🔍 Leyendo factura escaneada con OCR local (${pIdx + 1}/${totalPages}): ${nombreEtiqueta}...`;
           }
           if (progressBar) {
             const overallProgress = Math.round(((fIdx + (pIdx + 1) / totalPages) / files.length) * 100);
@@ -319,13 +491,9 @@ async function procesarArchivosPDFMasivos(fileList) {
           }
 
           let facturaData;
-
-          // Caso 1: Página con capa de texto digital seleccionable
           if (pag.hasDigitalText) {
             facturaData = analizarTextoFacturaSENIAT(pag.text, nombreEtiqueta, file, periodoActual, tasaBcvExtractor, pageNum, totalPages, { origen: 'DIGITAL' });
-          }
-          // Caso 2: Página escaneada (CamScanner / foto / ticket térmico) -> OCR Real sobre el PDF cargado
-          else if (ocrWorker) {
+          } else if (ocrWorker) {
             try {
               const ocrCanvas = await renderizarPaginaParaOCR(pdf, pageNum);
               const { data: ocrResult } = await ocrWorker.recognize(ocrCanvas);
@@ -340,33 +508,25 @@ async function procesarArchivosPDFMasivos(fileList) {
                 totalLeidasOCR++;
               } else {
                 facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
-                  '✍️ Factura manuscrita o imagen poco legible para OCR. Usa "👁️ Ficha & PDF" para completar los datos mirando el comprobante.');
+                  '✍️ Factura manuscrita o imagen poco legible para OCR local. Activa IA Visión o completa usando "👁️ Ficha & PDF".');
               }
             } catch (ocrPageErr) {
-              console.warn(`Error OCR en ${nombreEtiqueta}:`, ocrPageErr);
               facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
                 '📷 No se pudo leer texto de esta página escaneada. Usa "👁️ Ficha & PDF" para completar los campos.');
             }
-          }
-          // Caso 3: Sin texto digital y sin motor OCR disponible (modo offline) -> Hoja limpia para revisión manual (NUNCA datos falsos)
-          else {
+          } else {
             facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
               `📷 Documento escaneado sin texto digital (${ocrUnavailableReason || 'sin conexión OCR'}). Usa "👁️ Ficha & PDF" para transcribir mirando el documento.`);
           }
 
-          // Validar si ya existe en la bandeja (solo cuando realmente tiene RIF y N° Factura)
           const existeEnStaging = Boolean(facturaData.rif && facturaData.nro_factura) && stagingFacturasCompras.some(item =>
             item.rif === facturaData.rif && item.nro_factura === facturaData.nro_factura
           );
-
           if (existeEnStaging) {
             facturaData.alertas.push('⚠️ Factura repetida en la bandeja de carga.');
             if (facturaData.estado_validacion === 'LISTO') facturaData.estado_validacion = 'ADVERTENCIA';
           }
-
-          // Chequear duplicado fiscal contra historial real en base de datos oficial
           await chequearDuplicadoFiscal(facturaData);
-
           stagingFacturasCompras.push(facturaData);
           totalFacturasAgregadas++;
         }
@@ -409,8 +569,10 @@ async function procesarArchivosPDFMasivos(fileList) {
     if (progressCont) progressCont.style.display = 'none';
   }
 
-  const msgOcr = totalLeidasOCR > 0 ? ` (${totalLeidasOCR} leídas con OCR óptico)` : '';
-  showToast(`✅ ${totalFacturasAgregadas} comprobantes analizados${msgOcr}. Verifica los datos en la bandeja.`, 'success');
+  const msgOrigen = totalLeidasIA > 0
+    ? ` (✨ ${totalLeidasIA} leídas con IA Visión Gemini)`
+    : (totalLeidasOCR > 0 ? ` (${totalLeidasOCR} leídas con OCR local)` : '');
+  showToast(`✅ ${totalFacturasAgregadas} comprobantes analizados${msgOrigen}. Verifica los datos en la bandeja.`, 'success');
   renderBandejaStagingFacturas();
 }
 
