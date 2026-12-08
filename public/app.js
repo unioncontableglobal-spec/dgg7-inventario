@@ -4788,24 +4788,27 @@ function syncMonthPills(barId, activePeriodo) {
   bar.querySelectorAll('.month-pill-btn').forEach(btn => {
     const isAct = btn.dataset.periodo === activePeriodo;
     btn.classList.toggle('active', isAct);
-    btn.style.background = isAct ? 'var(--ucg-navy)' : '#ffffff';
-    btn.style.color = isAct ? '#ffffff' : 'var(--ucg-navy)';
-    btn.style.boxShadow = isAct ? '0 2px 6px rgba(10,92,245,0.25)' : 'none';
+    btn.style.background = isAct ? '#0B2447' : '#ffffff';
+    btn.style.color = isAct ? '#ffffff' : '#0B2447';
+    btn.style.boxShadow = isAct ? '0 2px 6px rgba(11,36,71,0.28)' : 'none';
   });
+  if (window.CalendarioFiscal && typeof window.CalendarioFiscal.actualizarBadgeMesBar === 'function') {
+    window.CalendarioFiscal.actualizarBadgeMesBar(barId, activePeriodo);
+  }
 }
 
 function seleccionarMesRapido(modulo, periodo) {
   if (modulo === 'compras') {
     const sel = document.getElementById('compras-periodo-select');
-    if (sel) sel.value = periodo;
+    if (sel) { sel.value = periodo; sel.dataset.userSelected = '1'; }
     loadLibroCompras();
   } else if (modulo === 'ventas') {
     const sel = document.getElementById('ventas-periodo-select');
-    if (sel) sel.value = periodo;
+    if (sel) { sel.value = periodo; sel.dataset.userSelected = '1'; }
     loadLibroVentas();
   } else if (modulo === 'decl') {
     const sel = document.getElementById('decl-periodo-select');
-    if (sel) sel.value = periodo;
+    if (sel) { sel.value = periodo; sel.dataset.userSelected = '1'; }
     loadDeclaracionDetalle();
   }
 }

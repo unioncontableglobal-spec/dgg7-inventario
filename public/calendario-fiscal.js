@@ -157,6 +157,22 @@
     return state.periodo_activo || getRelojCaracas().periodo;
   }
 
+  /**
+   * Devuelve el período fiscal que corresponde declarar/trabajar por defecto:
+   * si existe un mes anterior pendiente de cierre/declaración (ej. Noviembre 2026),
+   * se posiciona automáticamente en ese mes pendiente; cuando todos los previos
+   * están declarados, se posiciona en el mes calendario actual.
+   */
+  function getPeriodoDeclaracionActivo() {
+    if (Array.isArray(state.cierres_pendientes) && state.cierres_pendientes.length > 0) {
+      const p0 = state.cierres_pendientes[0]?.periodo;
+      if (esPeriodoValido(p0)) return p0;
+    }
+    const pend = (state.periodos || []).find(p => p.es_pendiente_cierre && !p.solo_lectura);
+    if (pend && esPeriodoValido(pend.periodo)) return pend.periodo;
+    return getPeriodoActivo();
+  }
+
   function getFechaActiva() {
     return state.fecha_activa || getRelojCaracas().fecha;
   }
@@ -268,6 +284,7 @@
    */
   function hydratarTodosLosSelects() {
     const activo = getPeriodoActivo();
+    const periodoDecl = getPeriodoDeclaracionActivo();
     const aniosUnicos = Array.from(new Set(state.periodos.map(p => p.periodo.slice(0, 4)))).sort().reverse();
     const opcionesAnuales = aniosUnicos.map(y => ({
       value: `ANUAL_${y}`,
@@ -288,36 +305,36 @@
         orden: 'desc',
         tipo: 'simple_estado',
         appendOptions: [{ value: 'TODOS', label: 'Todos los Períodos' }],
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'cruce-salidas-filtro-periodo': {
         orden: 'desc',
         tipo: 'simple_estado',
         appendOptions: [{ value: 'TODOS', label: 'Todos los Períodos' }],
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'compras-periodo-select': {
         orden: 'desc',
         tipo: 'con_estado',
         appendOptions: [{ value: 'TODOS', label: 'Todos los Períodos' }],
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'ventas-periodo-select': {
         orden: 'desc',
         tipo: 'con_estado',
         appendOptions: [{ value: 'TODOS', label: 'Todos los Períodos' }],
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'decl-periodo-select': {
         orden: 'desc',
         tipo: 'con_estado',
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'islr-periodo-select': {
         orden: 'desc',
         tipo: 'con_estado',
         appendOptions: [{ value: 'TODOS', label: 'Todos los Períodos' }],
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'm-comp-filtro-periodo': {
         orden: 'desc',
@@ -328,12 +345,12 @@
       'm-comp-periodo': {
         orden: 'desc',
         tipo: 'simple_estado',
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'm-vent-periodo': {
         orden: 'desc',
         tipo: 'simple_estado',
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'apertura-acta-periodo': {
         orden: 'desc',
@@ -355,7 +372,7 @@
       'm-islr-periodo': {
         orden: 'desc',
         tipo: 'islr',
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'inv-rep-periodo': {
         orden: 'asc',
@@ -369,7 +386,7 @@
       'staging-periodo-select': {
         orden: 'desc',
         tipo: 'staging',
-        defaultValue: activo
+        defaultValue: periodoDecl
       },
       'sel-periodo': {
         orden: 'asc',
@@ -389,6 +406,7 @@
     for (const [id, cfg] of Object.entries(mapaSelects)) {
       poblarSelect(id, cfg);
     }
+    hydratarBarrasMesesRapidos();
 
     const inpHasta = document.getElementById('inp-hasta');
     if (inpHasta && inpHasta.value === '2026-12-31') {
@@ -402,7 +420,88 @@
     // Actualizar etiqueta de resumen de cierre si existe
     const lblResumenCierre = document.getElementById('cierre-resumen-periodo');
     if (lblResumenCierre && lblResumenCierre.textContent.trim() === 'Octubre 2026') {
-      lblResumenCierre.textContent = formatearPeriodo(activo, 'nombre');
+      lblResumenCierre.textContent = formatearPeriodo(periodoDecl, 'nombre');
+    }
+  }
+
+  function actualizarBadgeMesBar(barId, activePeriodo) {
+    const bar = document.getElementById(barId);
+    if (!bar) return;
+    const badge = bar.querySelector('[data-mes-activo-badge="1"]');
+    if (!badge) return;
+
+    if (!activePeriodo || activePeriodo === 'TODOS') {
+      badge.textContent = '📚 VIENDO: TODOS LOS PERÍODOS';
+      badge.style.background = '#0B2447';
+      badge.style.color = '#FFFFFF';
+      badge.style.borderColor = '#1D5B9E';
+      return;
+    }
+
+    const meta = (state.periodos || []).find(p => p.periodo === activePeriodo);
+    const nombreMes = (meta?.nombre || formatearPeriodo(activePeriodo, 'nombre')).toUpperCase();
+    if (meta?.solo_lectura) {
+      badge.textContent = `🔒 ${nombreMes} • DECLARADO`;
+      badge.style.background = '#ecfdf5';
+      badge.style.color = '#065f46';
+      badge.style.borderColor = '#10b981';
+    } else if (meta?.es_pendiente_cierre) {
+      badge.textContent = `⚠️ ${nombreMes} • PENDIENTE DECLARACIÓN`;
+      badge.style.background = '#fef3c7';
+      badge.style.color = '#92400e';
+      badge.style.borderColor = '#f59e0b';
+    } else {
+      badge.textContent = `🟢 ${nombreMes} • MES EN CURSO`;
+      badge.style.background = '#e0f2fe';
+      badge.style.color = '#0B2447';
+      badge.style.borderColor = '#19A7CE';
+    }
+  }
+
+  function hydratarBarrasMesesRapidos() {
+    const periodoDecl = getPeriodoDeclaracionActivo();
+    const barras = [
+      { id: 'pills-compras-bar', selectId: 'compras-periodo-select', onClickFn: (p) => `seleccionarMesRapido('compras','${p}')`, incluyeTodos: true },
+      { id: 'pills-ventas-bar', selectId: 'ventas-periodo-select', onClickFn: (p) => `seleccionarMesRapido('ventas','${p}')`, incluyeTodos: true },
+      { id: 'pills-decl-bar', selectId: 'decl-periodo-select', onClickFn: (p) => `seleccionarMesRapido('decl','${p}')`, incluyeTodos: false },
+      { id: 'pills-cruce-bar', selectId: 'cruce-periodo-select', onClickFn: (p) => `seleccionarMesCruce('${p}')`, incluyeTodos: false },
+      { id: 'pills-islr-bar', selectId: 'islr-periodo-select', onClickFn: (p) => `seleccionarMesRapidoISLR('${p}')`, incluyeTodos: true }
+    ];
+
+    for (const cfg of barras) {
+      const bar = document.getElementById(cfg.id);
+      if (!bar) continue;
+
+      const sel = document.getElementById(cfg.selectId);
+      const activePer = (sel && sel.value) ? sel.value : periodoDecl;
+
+      const botonesHtml = (state.periodos || []).map(p => {
+        const [, mm] = p.periodo.split('-');
+        const mesCorto = MESES_CORTO_ES[Number(mm) - 1] || mm;
+        const icono = p.solo_lectura ? '🔒' : (p.es_pendiente_cierre ? '⚠️' : (p.es_actual ? '🟢' : ''));
+        const isAct = p.periodo === activePer;
+        const borderStyle = p.es_pendiente_cierre
+          ? 'border:1.5px solid #f59e0b; font-weight:800;'
+          : (p.es_actual ? 'border:1.5px solid #19A7CE; font-weight:800;' : 'border:1px solid #cbd5e1;');
+        const activeStyle = isAct
+          ? 'background:#0B2447; color:#ffffff; box-shadow:0 2px 6px rgba(11,36,71,0.28); font-weight:800;'
+          : 'background:#ffffff; color:#0B2447;';
+        return `<button type="button" class="btn btn-sm month-pill-btn${isAct ? ' active' : ''}" data-periodo="${p.periodo}" onclick="${cfg.onClickFn(p.periodo)}" style="${borderStyle} ${activeStyle}">${mm} ${mesCorto}${icono ? ' ' + icono : ''}</button>`;
+      }).join('');
+
+      const btnTodosHtml = cfg.incluyeTodos
+        ? `<button type="button" class="btn btn-sm month-pill-btn${activePer === 'TODOS' ? ' active' : ''}" data-periodo="TODOS" onclick="${cfg.onClickFn('TODOS')}" style="${activePer === 'TODOS' ? 'background:#0B2447; color:#ffffff; font-weight:800;' : 'background:#ffffff; color:#0B2447; border:1px solid #cbd5e1;'}">📚 Todos</button>`
+        : '';
+
+      bar.innerHTML = `
+        <span data-mes-activo-badge="1" style="display:inline-flex; align-items:center; gap:5px; font-size:0.78rem; font-weight:800; padding:5px 11px; border-radius:8px; border:1.5px solid #1D5B9E; margin-right:6px; letter-spacing:0.02em; white-space:nowrap;"></span>
+        <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
+          ${botonesHtml}
+          ${btnTodosHtml}
+        </div>
+      `;
+
+      actualizarBadgeMesBar(cfg.id, activePer);
     }
   }
 
@@ -701,6 +800,7 @@
     MESES_CORTO_ES,
     getRelojCaracas,
     getPeriodoActivo,
+    getPeriodoDeclaracionActivo,
     getFechaActiva,
     getPeriodos,
     getPeriodoInfo,
@@ -711,6 +811,8 @@
     formatearPeriodo,
     generarRango,
     hydratarTodosLosSelects,
+    hydratarBarrasMesesRapidos,
+    actualizarBadgeMesBar,
     renderizarBarraYAlertas,
     irACierrePendiente,
     ejecutarPreCierreRapido,
