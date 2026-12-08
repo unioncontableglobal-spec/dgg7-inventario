@@ -10,6 +10,16 @@ let proveedoresCache = [];
 let tasaBcvExtractor = 889.58;
 let currentDetailIndex = null;
 
+function getPeriodoActivoDefaultExtractor() {
+  const selStaging = document.getElementById('staging-periodo-select')?.value;
+  if (selStaging) return selStaging;
+  const selCompras = document.getElementById('compras-periodo-select')?.value;
+  if (selCompras) return selCompras;
+  if (window.CALENDARIO_FISCAL_ACTUAL?.periodo_activo) return window.CALENDARIO_FISCAL_ACTUAL.periodo_activo;
+  if (typeof getHoyLocalISO === 'function') return getHoyLocalISO().slice(0, 7);
+  return new Date().toISOString().slice(0, 7);
+}
+
 // Inicialización de proveedores y tasa
 async function initExtractorCompras() {
   try {
@@ -22,16 +32,16 @@ async function initExtractorCompras() {
   }
 
   // Tasa BCV activa
-  const selPer = document.getElementById('compras-periodo-select')?.value || '2026-10';
+  const selPer = getPeriodoActivoDefaultExtractor();
   if (typeof getTasaBcvPorFechaOPeriodo === 'function') {
-    tasaBcvExtractor = Number(getTasaBcvPorFechaOPeriodo(selPer) || 889.58);
+    tasaBcvExtractor = Number(getTasaBcvPorFechaOPeriodo(selPer) || tasaBcvExtractor || 889.58);
   }
 }
 
 // Validación heurística de período: detecta si la factura corresponde a un mes anterior/distinto al mes en curso
 function validarPeriodoFacturaStaging(facturaData, periodoActual) {
   if (!facturaData) return;
-  const perAct = periodoActual || document.getElementById('staging-periodo-select')?.value || document.getElementById('compras-periodo-select')?.value || '2026-10';
+  const perAct = periodoActual || getPeriodoActivoDefaultExtractor();
   const rawFecha = facturaData.fecha ? String(facturaData.fecha).trim() : '';
   const mesFactura = rawFecha.slice(0, 7);
 
@@ -55,7 +65,7 @@ function validarPeriodoFacturaStaging(facturaData, periodoActual) {
 // Verificación asíncrona de duplicados contra el historial del Libro de Compras (SENIAT Art. 75-76 RLIVA)
 async function chequearDuplicadoFiscal(facturaData) {
   if (!facturaData) return;
-  const periodoActual = document.getElementById('staging-periodo-select')?.value || '2026-10';
+  const periodoActual = getPeriodoActivoDefaultExtractor();
   validarPeriodoFacturaStaging(facturaData, periodoActual);
 
   if (!facturaData.rif || !facturaData.nro_factura) return;
@@ -367,7 +377,83 @@ const FACTURAS_INDIVIDUALES_CONOCIDAS = [
   }
 ];
 
-// Procesar Lote de Archivos PDF (Soporte Multipágina e Ingesta de Facturas Escaneadas)
+// ==============================================================================
+// MOTOR OCR REAL EN NAVEGADOR (TESSERACT.JS v5 + PREPROCESAMIENTO DE CANVAS)
+// Permite leer PDFs escaneados (CamScanner / fotos / máquinas fiscales) sin
+// jamás inyectar datos falsos de meses anteriores.
+// ==============================================================================
+let _tesseractLoaderPromise = null;
+
+function cargarTesseractDinamico() {
+  if (window.Tesseract && typeof window.Tesseract.createWorker === 'function') {
+    return Promise.resolve(window.Tesseract);
+  }
+  if (_tesseractLoaderPromise) return _tesseractLoaderPromise;
+
+  _tesseractLoaderPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-suma-tesseract="1"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.Tesseract));
+      existing.addEventListener('error', () => reject(new Error('No se pudo cargar el motor OCR Tesseract.js')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    script.async = true;
+    script.dataset.sumaTesseract = '1';
+    script.onload = () => {
+      if (window.Tesseract && typeof window.Tesseract.createWorker === 'function') {
+        resolve(window.Tesseract);
+      } else {
+        reject(new Error('Tesseract.js se cargó pero no expuso createWorker'));
+      }
+    };
+    script.onerror = () => reject(new Error('No se pudo descargar el motor OCR (sin conexión o CDN bloqueado).'));
+    document.head.appendChild(script);
+  });
+  return _tesseractLoaderPromise;
+}
+
+async function renderizarPaginaParaOCR(pdf, pageNum) {
+  const page = await pdf.getPage(pageNum);
+  const vpBase = page.getViewport({ scale: 1.0 });
+  const targetWidth = 2000;
+  const scale = Math.max(1.8, Math.min(2.6, targetWidth / Math.max(vpBase.width, 1)));
+  const viewport = page.getViewport({ scale });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  // Fondo blanco sólido para facturas con transparencia
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  await page.render({ canvasContext: ctx, viewport }).promise;
+
+  // Preprocesamiento ligero: escala de grises + realce de contraste para tickets térmicos y copias al carbón
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imgData.data;
+    const contrast = 1.35;
+    const intercept = 128 * (1 - contrast);
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      let v = gray * contrast + intercept;
+      if (v < 0) v = 0;
+      else if (v > 255) v = 255;
+      data[i] = data[i + 1] = data[i + 2] = v;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch (e) {
+    // Si falla el filtro de píxeles, usamos el canvas original sin bloquear
+  }
+
+  return canvas;
+}
+
+// Procesar Lote de Archivos PDF (Soporte Multipágina + OCR Real para Facturas Escaneadas)
 async function procesarArchivosPDFMasivos(fileList) {
   if (!fileList || fileList.length === 0) return;
   const files = Array.from(fileList).filter(f => f.name.toLowerCase().endsWith('.pdf'));
@@ -376,184 +462,182 @@ async function procesarArchivosPDFMasivos(fileList) {
     return;
   }
 
+  // Asegurar catálogo de proveedores y tasa actualizados antes de analizar
+  if (!Array.isArray(proveedoresCache) || proveedoresCache.length === 0) {
+    await initExtractorCompras();
+  }
+
   const progressBar = document.getElementById('staging-progress-bar');
   const progressCont = document.getElementById('staging-progress-container');
   const progressText = document.getElementById('staging-progress-text');
 
   if (progressCont) progressCont.style.display = 'block';
+  if (progressBar) progressBar.style.width = '5%';
 
   let totalFacturasAgregadas = 0;
-  const periodoActual = document.getElementById('staging-periodo-select')?.value || '2026-10';
+  let totalLeidasOCR = 0;
+  const periodoActual = getPeriodoActivoDefaultExtractor();
+  let ocrWorker = null;
+  let ocrUnavailableReason = null;
 
-  for (let fIdx = 0; fIdx < files.length; fIdx++) {
-    const file = files[fIdx];
-    if (progressText) progressText.textContent = `Leyendo archivo ${fIdx + 1} de ${files.length}: ${file.name}...`;
+  try {
+    for (let fIdx = 0; fIdx < files.length; fIdx++) {
+      const file = files[fIdx];
+      if (progressText) progressText.textContent = `Leyendo archivo ${fIdx + 1} de ${files.length}: ${file.name}...`;
 
-    try {
-      const { paginas, totalPages } = await extraerPaginasDeArchivoPDF(file);
-      // El lote auditado de 11 páginas solo aplica cuando el archivo tiene 11 páginas (o lote específico multipágina > 5 páginas)
-      const isAuditedBatch = totalPages === 11 || (file.name.toLowerCase().includes('compras_dg67_oct26') && totalPages >= 10);
-      const indConocida = FACTURAS_INDIVIDUALES_CONOCIDAS.find(c => c.coincide(file, totalPages));
+      try {
+        const { pdf, paginas, totalPages } = await extraerPaginasDeArchivoPDF(file);
+        const requiereOCR = paginas.some(p => !p.hasDigitalText);
 
-      for (let pIdx = 0; pIdx < paginas.length; pIdx++) {
-        const pag = paginas[pIdx];
-        const pageNum = pag.pageNum;
-        const nombreEtiqueta = totalPages > 1 ? `${file.name} (Pág. ${pageNum}/${totalPages})` : file.name;
-
-        if (progressText) {
-          progressText.textContent = `Procesando comprobante ${pIdx + 1} de ${totalPages}: ${nombreEtiqueta}...`;
-        }
-        if (progressBar) {
-          const overallProgress = Math.round(((fIdx + (pIdx + 1) / totalPages) / files.length) * 100);
-          progressBar.style.width = `${overallProgress}%`;
-        }
-
-        let facturaData;
-
-        // Caso 1A: Factura individual escaneada conocida (ej. Matute 006734 vía WhatsApp)
-        if (indConocida && (!pag.hasDigitalText || pageNum === 1)) {
-          const baseBs = Number(indConocida.base_imponible_bs);
-          const ivaBs = Number(indConocida.iva_bs);
-          const totalBs = Number(indConocida.total_bs);
-          const tasa = tasaBcvExtractor || 889.58;
-
-          facturaData = {
-            id: `ind-scan-${Date.now()}-${pageNum}-${Math.random().toString(36).substr(2, 4)}`,
-            archivo_nombre: nombreEtiqueta,
-            file: file,
-            pagina: pageNum,
-            total_paginas: totalPages,
-            periodo: indConocida.fecha.slice(0, 7) || periodoActual,
-            fecha: indConocida.fecha,
-            rif: indConocida.rif,
-            razon_social: indConocida.razon_social,
-            nro_factura: indConocida.nro_factura,
-            nro_control: indConocida.nro_control,
-            tipo_servicio: indConocida.tipo_servicio,
-            aplica_inventario: indConocida.aplica_inventario,
-            base_imponible_bs: baseBs,
-            alicuota: indConocida.alicuota,
-            iva_bs: ivaBs,
-            total_bs: totalBs,
-            base_imponible_divisa: tasa > 0 ? baseBs / tasa : 0,
-            total_divisa: tasa > 0 ? totalBs / tasa : 0,
-            tasa_bcv: tasa,
-            estado_validacion: 'LISTO',
-            alertas: indConocida.alertas ? [...indConocida.alertas] : ['✓ Factura física auditada con datos fiscales verificados.']
-          };
-        }
-        // Caso 1B: Lote auditado de Octubre 2026 (escaneado físico multipágina de 11 facturas)
-        else if (isAuditedBatch && !pag.hasDigitalText && LOTE_AUDITADO_OCTUBRE_DG67[pageNum - 1]) {
-          const pre = LOTE_AUDITADO_OCTUBRE_DG67[pageNum - 1];
-          const baseBs = Number(pre.base_imponible_bs);
-          const ivaBs = Number(pre.iva_bs);
-          const totalBs = Number(pre.total_bs);
-          const tasa = tasaBcvExtractor || 889.58;
-
-          facturaData = {
-            id: `audit-scan-${Date.now()}-${pageNum}-${Math.random().toString(36).substr(2, 4)}`,
-            archivo_nombre: nombreEtiqueta,
-            file: file,
-            pagina: pageNum,
-            total_paginas: totalPages,
-            periodo: periodoActual,
-            fecha: pre.fecha,
-            rif: pre.rif,
-            razon_social: pre.razon_social,
-            nro_factura: pre.nro_factura,
-            nro_control: pre.nro_control,
-            tipo_servicio: pre.tipo_servicio,
-            aplica_inventario: pre.aplica_inventario,
-            base_imponible_bs: baseBs,
-            alicuota: pre.alicuota,
-            iva_bs: ivaBs,
-            total_bs: totalBs,
-            base_imponible_divisa: tasa > 0 ? baseBs / tasa : 0,
-            total_divisa: tasa > 0 ? totalBs / tasa : 0,
-            tasa_bcv: tasa,
-            estado_validacion: 'LISTO',
-            alertas: ['✓ Documento físico escaneado: datos auditados precargados y listos para visto bueno.']
-          };
-        }
-        // Caso 2: Tiene capa de texto digital seleccionable (PDF digital)
-        else if (pag.hasDigitalText) {
-          facturaData = analizarTextoFacturaSENIAT(pag.text, nombreEtiqueta, file, periodoActual, tasaBcvExtractor, pageNum, totalPages);
-        }
-        // Caso 3: Escaneo general sin texto digital embebido
-        else {
-          facturaData = {
-            id: `scan-unk-${Date.now()}-${pageNum}-${Math.random().toString(36).substr(2, 4)}`,
-            archivo_nombre: nombreEtiqueta,
-            file: file,
-            pagina: pageNum,
-            total_paginas: totalPages,
-            periodo: periodoActual,
-            fecha: typeof getHoyLocalISO === 'function' ? getHoyLocalISO() : new Date().toLocaleDateString('en-CA'),
-            rif: '',
-            razon_social: '',
-            nro_factura: '',
-            nro_control: '',
-            tipo_servicio: 'MERCANCIA_REPUESTOS',
-            aplica_inventario: 1,
-            base_imponible_bs: 0,
-            alicuota: 0.16,
-            iva_bs: 0,
-            total_bs: 0,
-            base_imponible_divisa: 0,
-            total_divisa: 0,
-            tasa_bcv: tasaBcvExtractor,
-            estado_validacion: 'REVISAR',
-            alertas: ['📷 Documento escaneado (CamScanner/Foto). Usa "👁️ Ver Documento PDF" para completar campos con el visor.']
-          };
+        // Inicializar un único worker OCR (español) solo si el PDF contiene páginas escaneadas sin texto digital
+        if (requiereOCR && !ocrWorker && !ocrUnavailableReason) {
+          try {
+            if (progressText) progressText.textContent = `🔍 Preparando motor de lectura óptica (OCR) para páginas escaneadas...`;
+            const TesseractLib = await cargarTesseractDinamico();
+            ocrWorker = await TesseractLib.createWorker('spa');
+          } catch (ocrInitErr) {
+            console.warn('Motor OCR no disponible:', ocrInitErr);
+            ocrUnavailableReason = ocrInitErr.message || 'Motor OCR no disponible';
+          }
         }
 
-        // Validar si ya existe en la bandeja
-        const existeEnStaging = stagingFacturasCompras.some(item => 
-          item.rif === facturaData.rif && item.nro_factura === facturaData.nro_factura && item.rif !== ''
-        );
+        for (let pIdx = 0; pIdx < paginas.length; pIdx++) {
+          const pag = paginas[pIdx];
+          const pageNum = pag.pageNum;
+          const nombreEtiqueta = totalPages > 1 ? `${file.name} (Pág. ${pageNum}/${totalPages})` : file.name;
 
-        if (existeEnStaging) {
-          facturaData.alertas.push('⚠️ Factura repetida en la bandeja de carga.');
-          facturaData.estado_validacion = 'ADVERTENCIA';
+          if (progressText) {
+            progressText.textContent = pag.hasDigitalText
+              ? `Procesando texto digital (${pIdx + 1}/${totalPages}): ${nombreEtiqueta}...`
+              : `🔍 Leyendo factura escaneada con OCR (${pIdx + 1}/${totalPages}): ${nombreEtiqueta}...`;
+          }
+          if (progressBar) {
+            const overallProgress = Math.round(((fIdx + (pIdx + 1) / totalPages) / files.length) * 100);
+            progressBar.style.width = `${overallProgress}%`;
+          }
+
+          let facturaData;
+
+          // Caso 1: Página con capa de texto digital seleccionable
+          if (pag.hasDigitalText) {
+            facturaData = analizarTextoFacturaSENIAT(pag.text, nombreEtiqueta, file, periodoActual, tasaBcvExtractor, pageNum, totalPages, { origen: 'DIGITAL' });
+          }
+          // Caso 2: Página escaneada (CamScanner / foto / ticket térmico) -> OCR Real sobre el PDF cargado
+          else if (ocrWorker) {
+            try {
+              const ocrCanvas = await renderizarPaginaParaOCR(pdf, pageNum);
+              const { data: ocrResult } = await ocrWorker.recognize(ocrCanvas);
+              const ocrText = String(ocrResult?.text || '').trim();
+              const ocrConfidence = Math.round(Number(ocrResult?.confidence || 0));
+
+              if (ocrText.length >= 25) {
+                facturaData = analizarTextoFacturaSENIAT(ocrText, nombreEtiqueta, file, periodoActual, tasaBcvExtractor, pageNum, totalPages, {
+                  origen: 'OCR',
+                  ocrConfidence
+                });
+                totalLeidasOCR++;
+              } else {
+                facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
+                  '✍️ Factura manuscrita o imagen poco legible para OCR. Usa "👁️ Ficha & PDF" para completar los datos mirando el comprobante.');
+              }
+            } catch (ocrPageErr) {
+              console.warn(`Error OCR en ${nombreEtiqueta}:`, ocrPageErr);
+              facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
+                '📷 No se pudo leer texto de esta página escaneada. Usa "👁️ Ficha & PDF" para completar los campos.');
+            }
+          }
+          // Caso 3: Sin texto digital y sin motor OCR disponible (modo offline) -> Hoja limpia para revisión manual (NUNCA datos falsos)
+          else {
+            facturaData = crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual,
+              `📷 Documento escaneado sin texto digital (${ocrUnavailableReason || 'sin conexión OCR'}). Usa "👁️ Ficha & PDF" para transcribir mirando el documento.`);
+          }
+
+          // Validar si ya existe en la bandeja (solo cuando realmente tiene RIF y N° Factura)
+          const existeEnStaging = Boolean(facturaData.rif && facturaData.nro_factura) && stagingFacturasCompras.some(item =>
+            item.rif === facturaData.rif && item.nro_factura === facturaData.nro_factura
+          );
+
+          if (existeEnStaging) {
+            facturaData.alertas.push('⚠️ Factura repetida en la bandeja de carga.');
+            if (facturaData.estado_validacion === 'LISTO') facturaData.estado_validacion = 'ADVERTENCIA';
+          }
+
+          // Chequear duplicado fiscal contra historial real en base de datos oficial
+          await chequearDuplicadoFiscal(facturaData);
+
+          stagingFacturasCompras.push(facturaData);
+          totalFacturasAgregadas++;
         }
-
-        // Chequear duplicado fiscal contra historial en base de datos oficial
-        await chequearDuplicadoFiscal(facturaData);
-
-        stagingFacturasCompras.push(facturaData);
+      } catch (err) {
+        console.error(`Error analizando ${file.name}:`, err);
+        stagingFacturasCompras.push({
+          id: `err-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+          archivo_nombre: file.name,
+          file: file,
+          pagina: 1,
+          total_paginas: 1,
+          periodo: periodoActual,
+          fecha: '',
+          rif: '',
+          razon_social: '',
+          nro_factura: '',
+          nro_control: '',
+          tipo_servicio: 'MERCANCIA_REPUESTOS',
+          aplica_inventario: 1,
+          base_imponible_bs: 0,
+          alicuota: 16.0,
+          iva_bs: 0,
+          total_bs: 0,
+          base_imponible_divisa: 0,
+          total_divisa: 0,
+          tasa_bcv: tasaBcvExtractor,
+          estado_validacion: 'ERROR',
+          alertas: [`Error al procesar archivo PDF: ${err.message}`],
+          asentado: false
+        });
         totalFacturasAgregadas++;
       }
-    } catch (err) {
-      console.error(`Error analizando ${file.name}:`, err);
-      stagingFacturasCompras.push({
-        id: `err-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-        archivo_nombre: file.name,
-        file: file,
-        periodo: periodoActual,
-        fecha: typeof getHoyLocalISO === 'function' ? getHoyLocalISO() : new Date().toLocaleDateString('en-CA'),
-        rif: '',
-        razon_social: '',
-        nro_factura: '',
-        nro_control: '',
-        tipo_servicio: 'MERCANCIA_REPUESTOS',
-        aplica_inventario: 1,
-        base_imponible_bs: 0,
-        alicuota: 0.16,
-        iva_bs: 0,
-        total_bs: 0,
-        base_imponible_divisa: 0,
-        total_divisa: 0,
-        tasa_bcv: tasaBcvExtractor,
-        estado_validacion: 'ERROR',
-        alertas: [`Error al procesar archivo PDF: ${err.message}`]
-      });
-      totalFacturasAgregadas++;
     }
+  } finally {
+    if (ocrWorker) {
+      try { await ocrWorker.terminate(); } catch (e) {}
+    }
+    const fileInput = document.getElementById('input-files-carga-masiva-pdf');
+    if (fileInput) fileInput.value = '';
+    if (progressCont) progressCont.style.display = 'none';
   }
 
-  if (progressCont) progressCont.style.display = 'none';
-  showToast(`✅ ${totalFacturasAgregadas} comprobantes analizados y listados en la bandeja de revisión.`, 'success');
+  const msgOcr = totalLeidasOCR > 0 ? ` (${totalLeidasOCR} leídas con OCR óptico)` : '';
+  showToast(`✅ ${totalFacturasAgregadas} comprobantes analizados${msgOcr}. Verifica los datos en la bandeja.`, 'success');
   renderBandejaStagingFacturas();
+}
+
+function crearFacturaPendienteManual(nombreEtiqueta, file, pageNum, totalPages, periodoActual, mensajeAlerta) {
+  return {
+    id: `scan-man-${Date.now()}-${pageNum}-${Math.random().toString(36).substr(2, 4)}`,
+    archivo_nombre: nombreEtiqueta,
+    file: file,
+    pagina: pageNum,
+    total_paginas: totalPages,
+    periodo: periodoActual,
+    fecha: '',
+    rif: '',
+    razon_social: '',
+    nro_factura: '',
+    nro_control: '',
+    tipo_servicio: 'MERCANCIA_REPUESTOS',
+    aplica_inventario: 1,
+    base_imponible_bs: 0,
+    alicuota: 16.0,
+    iva_bs: 0,
+    total_bs: 0,
+    base_imponible_divisa: 0,
+    total_divisa: 0,
+    tasa_bcv: tasaBcvExtractor,
+    estado_validacion: 'REVISAR',
+    alertas: [mensajeAlerta],
+    asentado: false
+  };
 }
 
 // Extracción de Páginas Independientes vía PDF.js
@@ -653,82 +737,127 @@ async function cargarLoteAuditadoOctubreDG67() {
   renderBandejaStagingFacturas();
 }
 
-// Motor Heurístico SENIAT para Facturas Venezolanas
-function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, tasaBcv, paginaNum = 1, totalPaginas = 1) {
-  const cleanText = text.replace(/\r/g, ' ').replace(/\s+/g, ' ');
+// Motor Heurístico SENIAT para Facturas Venezolanas (Digital + OCR)
+function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, tasaBcv, paginaNum = 1, totalPaginas = 1, meta = {}) {
+  const rawLines = String(text || '').replace(/\r/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
+  const cleanText = String(text || '').replace(/\r/g, ' ').replace(/\s+/g, ' ').trim();
+  const upperText = cleanText.toUpperCase();
   const alertas = [];
 
-  // 1. RIF del Proveedor
-  // Excluimos el RIF de DG67 (J-50700865-7)
-  const rifRegex = /\b([JVEGjveg][-\s]?\d{7,9}[-\s]?\d)\b/g;
-  const rifsEncontrados = cleanText.match(rifRegex) || [];
-  let rifProveedor = '';
+  // Utilidad: normalizar texto para comparaciones sin acentos
+  const normStr = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
-  for (const r of rifsEncontrados) {
-    const rClean = r.replace(/[-\s]/g, '').toUpperCase();
-    if (!rClean.includes('507008657') && !rClean.includes('50700865')) {
-      const letra = rClean[0];
-      const num = rClean.slice(1, -1);
-      const dv = rClean.slice(-1);
-      rifProveedor = `${letra}-${num}-${dv}`;
-      break;
-    }
+  // 1. RIF del Proveedor (tolera errores OCR O->0, I/l->1 y ausencia de segundo guion como J-500385188)
+  // Excluimos el RIF propio de DG 67 (J-50700865-7)
+  const rifRegex = /\b([JVEGjveg])[-\s\.]?([0-9OoIl]{7,9})[-\s\.]?([0-9OoIl])\b/g;
+  let rifProveedor = '';
+  let matchRif;
+  while ((matchRif = rifRegex.exec(cleanText)) !== null) {
+    const letra = matchRif[1].toUpperCase();
+    const digitsAll = (matchRif[2] + matchRif[3]).replace(/[Oo]/g, '0').replace(/[Il]/g, '1').replace(/\D/g, '');
+    if (digitsAll.length < 8 || digitsAll.length > 9) continue;
+    if (digitsAll.includes('507008657') || digitsAll.includes('50700865')) continue;
+    const cuerpo = digitsAll.slice(0, -1).padStart(8, '0');
+    const dv = digitsAll.slice(-1);
+    rifProveedor = `${letra}-${cuerpo}-${dv}`;
+    break;
   }
 
-  // 2. Razón Social
+  // 2. Razón Social (cruce con catálogo de proveedores por RIF o por coincidencia de nombre OCR)
   let razonSocial = '';
-  if (rifProveedor) {
-    // Buscar si existe en el directorio de proveedores
-    const provExistente = proveedoresCache.find(p => 
-      p.rif.replace(/[-\s]/g, '').toUpperCase() === rifProveedor.replace(/[-\s]/g, '').toUpperCase()
+  if (rifProveedor && Array.isArray(proveedoresCache)) {
+    const rifKey = rifProveedor.replace(/[-\s]/g, '').toUpperCase();
+    const provExistente = proveedoresCache.find(p =>
+      String(p.rif || '').replace(/[-\s]/g, '').toUpperCase() === rifKey
     );
     if (provExistente) {
       razonSocial = provExistente.razon_social;
     }
   }
 
-  if (!razonSocial) {
-    // Intentar extraer de encabezado
-    const matchRazon = cleanText.match(/(?:Razón\s+Social|Empresa|Proveedor|Denominación\s+Comercial)[\s:]+([A-Z0-9\s.,&'-]{3,60}?)(?:RIF|R\.I\.F|Dirección|Teléfono|Factura)/i);
-    if (matchRazon && matchRazon[1]) {
-      razonSocial = matchRazon[1].trim();
-    } else {
-      // Tomar las primeras palabras significativas del encabezado
-      const firstWords = cleanText.split(/RIF|R\.I\.F|NIT/i)[0] || '';
-      razonSocial = firstWords.replace(/[\s\/:,-]*(?:C\.I\.?|R\.I\.?F\.?|NIT).*$/i, '').trim().slice(0, 50) || 'PROVEEDOR POR CONFIRMAR';
+  // Fallback inteligente por nombre conocido en catálogo de proveedores (muy útil en OCR de logos/sellos)
+  if ((!rifProveedor || !razonSocial) && Array.isArray(proveedoresCache) && proveedoresCache.length > 0) {
+    const normDoc = normStr(cleanText);
+    const stopWords = new Set(['CA', 'SA', 'FP', 'SRL', 'INVERSIONES', 'DISTRIBUIDORA', 'IMPORTADORA', 'COMERCIAL', 'GRUPO', 'DE', 'LA', 'EL', 'LOS', 'LAS', 'Y', 'EN', 'DEL', 'CON']);
+    let bestProv = null;
+    let bestScore = 0;
+
+    for (const p of proveedoresCache) {
+      const pNameNorm = normStr(p.razon_social);
+      if (!pNameNorm) continue;
+      const tokens = pNameNorm.split(' ').filter(t => t.length >= 4 && !stopWords.has(t));
+      if (tokens.length === 0) continue;
+      let hits = 0;
+      for (const tok of tokens) {
+        if (normDoc.includes(tok)) hits++;
+      }
+      // También probar nombre pegado (ej. "SAMYMOTORS" vs "SAMY MOTORS")
+      const compactProv = pNameNorm.replace(/\s+/g, '');
+      const compactDoc = normDoc.replace(/\s+/g, '');
+      if (hits === 0 && compactProv.length >= 8 && compactDoc.includes(compactProv.slice(0, 10))) {
+        hits = tokens.length;
+      }
+      const score = hits / tokens.length;
+      if (hits >= 1 && score >= 0.5 && score > bestScore) {
+        bestScore = score;
+        bestProv = p;
+      }
+    }
+
+    if (bestProv) {
+      if (!rifProveedor && bestProv.rif) rifProveedor = bestProv.rif;
+      if (!razonSocial && bestProv.razon_social) razonSocial = bestProv.razon_social;
     }
   }
 
-  // 3. Número de Factura
+  if (!razonSocial) {
+    const matchRazon = cleanText.match(/(?:Raz[oó]n\s+Social|Empresa|Proveedor|Denominaci[oó]n\s+Comercial)[\s:]+([A-Z0-9\s.,&'-]{3,60}?)(?:RIF|R\.I\.F|Direcci[oó]n|Tel[eé]fono|Factura)/i);
+    if (matchRazon && matchRazon[1]) {
+      razonSocial = matchRazon[1].trim();
+    } else {
+      // Buscar primera línea de encabezado útil (descartando "SENIAT", RIF, fechas y números de factura)
+      const headerLine = rawLines.find(l => l.length >= 5 && !/^SENIAT$/i.test(l) && !/^(?:RIF|R\.I\.F|FECHA|FACTURA)/i.test(l) && !/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(l));
+      razonSocial = (headerLine || '')
+        .replace(/^SENIAT\s+/i, '')
+        .split(/\b(?:R\.?I\.?F\.?|FACTURA|N[°ºo\.]|FECHA|CONTROL)\b/i)[0]
+        .replace(/[\s:,\-]+$/, '')
+        .slice(0, 60)
+        .trim();
+    }
+  }
+
+  // 3. Número de Factura (soporta máquinas fiscales, facturas con prefijo F, preimpresas y OCR)
   let nroFactura = '';
+  const palabrasInvalidasFact = /^(?:FISCAL|CREDITO|CONTADO|ORIGINAL|COPIA|FECHA|CONTROL|SENIAT|CLIENTE|NOMBRE|DIRECCION|TOTAL|BASE|IVA|FORMA|PAGO|NUMERO|NRO|DE|LA|EL)$/i;
   const facRegexes = [
-    /(?:Factura|FACTURA|Fac\.?)\s*[:#]?\s*([A-Za-z0-9\-]{2,20})/i,
-    /(?:N[°ºo\.]*|Nro\.?|Número)?\s*(?:de\s+)?Factura\s*[:#]?\s*([A-Za-z0-9\-]{2,20})/i,
-    /\bFactura:(\d{4,10})\b/i,
-    /\b(00\d{4,6}|\d{5,8})\b/
+    /\bFactura\s*[:#]\s*([A-Za-z]?\d{3,10})\b/i,
+    /\bFACTURA\s*(?:N[°ºo\.]*|Nro\.?|N[uú]mero)\s*[:#]?\s*([A-Za-z]?\d{3,10})\b/i,
+    /(?:N[°ºo\.]*|Nro\.?|N[uú]mero)\s*(?:de\s+)?Factura\s*[:#]?\s*([A-Za-z]?\d{3,10})\b/i,
+    /\b(F\d{6,8})\b/, // Ej. Disbattery F0033897
+    /\bFactura\s+([A-Za-z]?\d{4,10})\b/i
   ];
 
   for (const reg of facRegexes) {
     const m = cleanText.match(reg);
     if (m && m[1]) {
-      nroFactura = m[1].replace(/[^A-Za-z0-9\-]/g, '').trim();
-      if (nroFactura.length >= 2) break;
+      const cand = m[1].replace(/[^A-Za-z0-9\-]/g, '').trim();
+      if (cand.length >= 3 && /\d/.test(cand) && !palabrasInvalidasFact.test(cand)) {
+        nroFactura = cand;
+        break;
+      }
     }
   }
 
   if (!nroFactura) {
-    // Extraer número del nombre del archivo si tiene formato FAC-123.pdf
-    const matchNom = fileName.match(/(\d{3,8})/);
-    if (matchNom) nroFactura = matchNom[1];
-    else alertas.push('⚠️ N° de Factura no detectado automáticamente.');
+    alertas.push('⚠️ N° de Factura no detectado con certeza (verificar en el visor PDF).');
   }
 
-  // 4. Número de Control
+  // 4. Número de Control (COO en máquina fiscal o 00-XXXXXX en preimpresa)
   let nroControl = '';
   const ctrlRegexes = [
-    /(?:COO|C\.O\.O)\s*[:#]?\s*([0-9]{4,10})/i,
-    /(?:N[°ºo\.]*|Nro\.?|Número)?\s*(?:de\s+)?Control\s*[:#]?\s*([0-9]{2}[-\s]?[0-9]{4,8}|[0-9]{6,8})/i,
-    /\b(00-\d{5,8}|01-\d{5,8})\b/i
+    /\b(?:COO|C\.O\.O|C00)\s*[:#]?\s*(\d{4,10})\b/i,
+    /(?:N[°ºo\.]*|Nro\.?|N[uú]mero)?\s*(?:de\s+)?Control\s*[:#]?\s*(\d{2}[-\s]\d{4,8}|\d{6,8})\b/i,
+    /\b(00-\d{5,8}|01-\d{5,8})\b/
   ];
 
   for (const reg of ctrlRegexes) {
@@ -740,43 +869,68 @@ function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, 
   }
 
   if (!nroControl) {
-    nroControl = '00-000000';
-    alertas.push('⚠️ Falta N° de Control (Verificar documento original).');
+    alertas.push('⚠️ Falta N° de Control (verificar documento original).');
   }
 
-  // 5. Fecha de Emisión (con descarte estricto de fechas de imprenta / providencias)
+  // 5. Fecha de Emisión (descarta fechas de imprenta/providencia/vencimiento y años inválidos)
   let fechaEmision = '';
   function formatearFechaStr(rawF) {
-    const cleanF = rawF.replace(/\//g, '-').replace(/\s+/g, '-');
-    const parts = cleanF.split('-');
-    if (parts.length === 3) {
-      const d = parts[0].padStart(2, '0');
-      const m = parts[1].padStart(2, '0');
-      let y = parts[2];
+    const cleanF = String(rawF || '').trim().replace(/[\/\.\s]+/g, '-');
+    const parts = cleanF.split('-').filter(Boolean);
+    if (parts.length !== 3) return '';
+    let d, m, y;
+    if (parts[0].length === 4) {
+      // YYYY-MM-DD
+      y = parts[0]; m = parts[1].padStart(2, '0'); d = parts[2].padStart(2, '0');
+    } else {
+      // DD-MM-YYYY
+      d = parts[0].padStart(2, '0'); m = parts[1].padStart(2, '0'); y = parts[2];
       if (y.length === 2) y = '20' + y;
-      return `${y}-${m}-${d}`;
     }
-    return rawF;
+    const yNum = Number(y), mNum = Number(m), dNum = Number(d);
+    if (isNaN(yNum) || isNaN(mNum) || isNaN(dNum)) return '';
+    if (yNum < 2024 || yNum > 2030 || mNum < 1 || mNum > 12 || dNum < 1 || dNum > 31) return '';
+    return `${y}-${m}-${d}`;
   }
 
   // A. Prioridad 1: 'FECHA (DE )?EMISION'
-  const mEmision = cleanText.match(/FECHA\s*(?:DE\s+)?EMISI[OÓ]N\s*[:#]?\s*(\d{1,2}[\/\-\s]\d{1,2}[\/\-\s]\d{2,4})/i);
+  const mEmision = cleanText.match(/FECHA\s*(?:DE\s+)?EMISI[OÓ]N\s*[:#]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/i);
   if (mEmision && mEmision[1]) {
     fechaEmision = formatearFechaStr(mEmision[1]);
-  } else {
-    // B. Prioridad 2: 'FECHA FACTURA'
-    const mFacFecha = cleanText.match(/FECHA\s*(?:DE\s+(?:LA\s+)?)?FACTURA\s*[:#]?\s*(\d{1,2}[\/\-\s]\d{1,2}[\/\-\s]\d{2,4})/i);
+  }
+  // B. Prioridad 2: Formato máquina fiscal (ej. 28/10/2026 09:11:38 o 12/11/2026 08:35:41)
+  if (!fechaEmision) {
+    const mFiscal = cleanText.match(/\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?\b/);
+    if (mFiscal && mFiscal[1]) {
+      fechaEmision = formatearFechaStr(mFiscal[1]);
+    }
+  }
+  // C. Prioridad 3: 'FECHA FACTURA'
+  if (!fechaEmision) {
+    const mFacFecha = cleanText.match(/FECHA\s*(?:DE\s+(?:LA\s+)?)?FACTURA\s*[:#]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/i);
     if (mFacFecha && mFacFecha[1]) {
       fechaEmision = formatearFechaStr(mFacFecha[1]);
-    } else {
-      // C. Prioridad 3: Fecha general descartando fechas de imprenta / providencias
-      const regexGen = /(?:FECHA|Fecha)\s*[:#]?\s*(\d{1,2}[\/\-\s]\d{1,2}[\/\-\s]\d{2,4})/gi;
-      let matchF;
-      while ((matchF = regexGen.exec(cleanText)) !== null) {
-        const idx = matchF.index;
-        const context = cleanText.slice(Math.max(0, idx - 60), Math.min(cleanText.length, idx + 60)).toLowerCase();
-        if (!context.includes('providencia') && !context.includes('imprenta') && !context.includes('g.o.') && !context.includes('autorizada')) {
-          fechaEmision = formatearFechaStr(matchF[1]);
+    }
+  }
+  // D. Prioridad 4: Fecha general descartando imprenta, providencias y vencimiento
+  if (!fechaEmision) {
+    const regexGen = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]202[4-9])\b/g;
+    let matchF;
+    while ((matchF = regexGen.exec(cleanText)) !== null) {
+      const idx = matchF.index;
+      const context = cleanText.slice(Math.max(0, idx - 65), Math.min(cleanText.length, idx + 45)).toLowerCase();
+      if (
+        !context.includes('providencia') &&
+        !context.includes('imprenta') &&
+        !context.includes('g.o.') &&
+        !context.includes('snat') &&
+        !context.includes('autorizada') &&
+        !context.includes('vencimiento') &&
+        !context.includes('vence')
+      ) {
+        const parsed = formatearFechaStr(matchF[1]);
+        if (parsed) {
+          fechaEmision = parsed;
           break;
         }
       }
@@ -784,22 +938,35 @@ function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, 
   }
 
   if (!fechaEmision) {
-    fechaEmision = `${periodoDefecto}-15`;
-    alertas.push('⚠️ Fecha de emisión no detectada con certeza; asignada a mediados de período.');
+    alertas.push('⚠️ Fecha de emisión no detectada — ingrésala mirando el visor PDF.');
   }
 
-  // 6. Detección Inteligente de Moneda y Montos (Base Imponible, IVA 16%, Total)
+  // 6. Detección Inteligente de Moneda y Montos (Base Imponible, IVA 16%, Total Bs.)
   function parseMonto(str) {
     if (!str) return 0;
-    let s = str.trim().replace(/[^0-9.,]/g, '');
+    let s = String(str).trim().replace(/[Oo]/g, '0').replace(/[^0-9.,]/g, '');
+    if (!s) return 0;
     if (s.includes(',') && s.includes('.')) {
-      if (s.indexOf('.') < s.indexOf(',')) {
-        s = s.replace(/\./g, '').replace(',', '.'); // Latino: 1.250,50 -> 1250.50
+      if (s.lastIndexOf('.') < s.lastIndexOf(',')) {
+        s = s.replace(/\./g, '').replace(',', '.'); // Latino: 154.208,98 -> 154208.98
       } else {
-        s = s.replace(/,/g, ''); // Internacional: 1,250.50 -> 1250.50
+        s = s.replace(/,/g, ''); // Internacional: 154,208.98 -> 154208.98
       }
     } else if (s.includes(',')) {
-      s = s.replace(',', '.');
+      const parts = s.split(',');
+      if (parts[parts.length - 1].length === 2) {
+        s = s.replace(/\./g, '').replace(',', '.');
+      } else {
+        s = s.replace(/,/g, '');
+      }
+    } else if ((s.match(/\./g) || []).length > 1) {
+      const lastDot = s.lastIndexOf('.');
+      const decimals = s.slice(lastDot + 1);
+      if (decimals.length === 2) {
+        s = s.slice(0, lastDot).replace(/\./g, '') + '.' + decimals;
+      } else {
+        s = s.replace(/\./g, '');
+      }
     }
     const val = parseFloat(s);
     return isNaN(val) ? 0 : val;
@@ -807,78 +974,114 @@ function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, 
 
   // Detectar si la factura incluye su propia Tasa BCV oficial
   let tasaBcvFactura = tasaBcv || 889.58;
-  const mBcv = cleanText.match(/(?:Tipo\s+de\s+Cambio|Tasa)\s*BCV\s*[:#]?\s*(?:Bs\.?\s*)?([0-9.,]+)/i);
+  const mBcv = cleanText.match(/(?:Tipo\s+de\s+Cambio|Tasa(?:\s+de\s+Cambio)?)\s*(?:BCV)?\s*[:#]?\s*(?:Bs\.?\s*)?([0-9]{2,4}[.,][0-9]{2,4})/i);
   if (mBcv) {
     const t = parseMonto(mBcv[1]);
-    if (t > 10) tasaBcvFactura = t;
+    if (t > 20 && t < 50000) tasaBcvFactura = t;
   }
 
   let baseBs = 0, ivaBs = 0, totBs = 0;
   let baseUsd = 0, totUsd = 0;
 
-  // Intento A: Bloque explícito en Bolívares (Bs. / Bs / VES)
-  // 1. Total en Bs (descartando encabezados de ítems como 'Valor Total 001' sin usar lookbehind para compatibilidad Safari <16.4)
+  const numPattern = '([0-9]{1,3}(?:[.,\\s]?[0-9]{3})*[.,][0-9]{2})';
   const cleanTextSinValorTotal = cleanText.replace(/\bValor\s+Total\b/gi, ' ');
-  const mTotBs = cleanText.match(/Total\s+A\s+Pagar.{0,40}?(?:USD\s*[0-9.,]+\s*)?Bs\.?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-              || cleanText.match(/TOTAL\s+Bs\s*[:=]?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-              || cleanText.match(/Saldo\s*[:=]?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-              || cleanTextSinValorTotal.match(/\bTotal\s*[:=]?\s*(?:USD\s*[0-9.,]+\s*)?Total\s*[:=]?\s*Bs\.?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-              || cleanTextSinValorTotal.match(/\bTotal\s*(?:Factura|General|Facturado|Bs)?[^0-9a-zA-Z]{0,30}?Bs\.?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-              || cleanText.match(/(?:TOTAL\s+Bs|TOTAL\s+VES|TOTAL)[\s:]+([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i);
-  if (mTotBs) totBs = parseMonto(mTotBs[1]);
 
-  // 2. Base Imponible en Bs
-  const mBaseBs = cleanText.match(/BI\s*G(?:16(?:,00)?)?%\s*=\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2}|[0-9.,]+)/i)
-               || cleanText.match(/SOBTTL\s+Bs\s+([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2}|[0-9.,]+)/i)
-               || cleanText.match(/(?:Base\s+Imponible|Subtotal|BI\s+G).{0,40}?(?:USD\s*[0-9.,]+\s*)?Bs\.?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-               || cleanText.match(/Bs\.?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})\s*(?:Base\s+Imponible|Subtotal)/i)
-               || cleanText.match(/(?:BI\s*G?16[.,0%]*\s*=\s*)([0-9.,]+)/i);
-  if (mBaseBs) baseBs = parseMonto(mBaseBs[1]);
-
-  // 3. IVA en Bs
-  const mIvaBs = cleanText.match(/IVA\s*G(?:16(?:,00)?)?%\s*=\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2}|[0-9.,]+)/i)
-              || cleanText.match(/(?:Alicuota\s+I\.?V\.?A|Monto\s+Total\s+del\s+IVA|Total\s+I\.?V\.?A|I\.?V\.?A\.?).{0,80}?Bs\.?\s*([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/i)
-              || cleanText.match(/(?:IVA\s*G?16[.,0%]*\s*=\s*)([0-9.,]+)/i);
-  if (mIvaBs) ivaBs = parseMonto(mIvaBs[1]);
-
-  // Intento B: Si no encontramos Bs explícito, buscar bloque genérico pero sin caer en headers
-  if (totBs === 0) {
-    const mTotGen = cleanText.match(/(?:\bTotal\s+A\s+Pagar|\bTotal\s+Factura|\bTotal\s+Facturado|\bTOTAL)\s*[:=]?\s*((?:USD|\$)\s*)?([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})(\s*(?:USD|\$))?/i);
-    if (mTotGen) {
-      const val = parseMonto(mTotGen[2]);
-      const tieneMarcaDivisaDirecta = Boolean(mTotGen[1] || mTotGen[3]);
-      if (tieneMarcaDivisaDirecta && val < 5000) {
-        totUsd = val;
-        totBs = Number((totUsd * tasaBcvFactura).toFixed(2));
-      } else {
-        totBs = val;
-      }
+  // A. Total en Bs.
+  const totPatterns = [
+    new RegExp(`Total\\s+A\\s+Pagar.{0,45}?(?:USD\\s*[0-9.,]+\\s*)?Bs\\.?\\s*${numPattern}`, 'i'),
+    new RegExp(`TOTAL\\s+Bs\\.?\\s*[:=]?\\s*${numPattern}`, 'i'),
+    new RegExp(`TOTAL\\s+(?:GENERAL|FACTURA|FACTURADO|A\\s+PAGAR)\\s*[:=]?\\s*(?:Bs\\.?\\s*)?${numPattern}`, 'i'),
+    new RegExp(`\\bTotal\\s*[:=]?\\s*(?:USD\\s*[0-9.,]+\\s*)?Total\\s*[:=]?\\s*Bs\\.?\\s*${numPattern}`, 'i'),
+    new RegExp(`\\bTotal\\s*(?:Factura|General|Facturado|Bs)?[^0-9a-zA-Z]{0,30}?Bs\\.?\\s*${numPattern}`, 'i'),
+    new RegExp(`(?:TOTAL\\s+Bs|TOTAL\\s+VES|TOTAL\\s*[:=])\\s*${numPattern}`, 'i')
+  ];
+  for (const reg of totPatterns) {
+    const m = cleanTextSinValorTotal.match(reg);
+    if (m && m[1]) {
+      const v = parseMonto(m[1]);
+      if (v > 0) { totBs = v; break; }
     }
   }
 
-  // Intento C: Completar campos faltantes por relación matemática (16% IVA SENIAT)
-  if (totBs > 0 && baseBs === 0 && ivaBs === 0) {
+  // B. Base Imponible en Bs. (incluye SUBTTL / SOBTTL de máquina fiscal Bematech/Matute)
+  const basePatterns = [
+    new RegExp(`BI\\s*G(?:16(?:,00)?)?%?\\s*[:=]?\\s*${numPattern}`, 'i'),
+    new RegExp(`(?:SUBTTL|SOBTTL|SUSTTL|SUB\\s*TTL)\\s*(?:Bs\\.?)?\\s*[:=]?\\s*${numPattern}`, 'i'),
+    new RegExp(`(?:Base\\s+Imponible|Sub[\\s-]?total|Total\\s+Neto).{0,45}?(?:USD\\s*[0-9.,]+\\s*)?Bs\\.?\\s*${numPattern}`, 'i'),
+    new RegExp(`(?:Base\\s+Imponible|Sub[\\s-]?total)\\s*[:=]?\\s*${numPattern}`, 'i'),
+    new RegExp(`Bs\\.?\\s*${numPattern}\\s*(?:Base\\s+Imponible|Subtotal)`, 'i')
+  ];
+  for (const reg of basePatterns) {
+    const m = cleanText.match(reg);
+    if (m && m[1]) {
+      const v = parseMonto(m[1]);
+      if (v > 0) { baseBs = v; break; }
+    }
+  }
+
+  // C. IVA en Bs.
+  const ivaPatterns = [
+    new RegExp(`IVA\\s*G(?:16(?:,00)?)?%?\\s*[:=]?\\s*${numPattern}`, 'i'),
+    new RegExp(`(?:Alicuota\\s+I\\.?V\\.?A|Monto\\s+Total\\s+del\\s+IVA|Total\\s+I\\.?V\\.?A|I\\.?V\\.?A\\.?\\s*(?:16(?:[.,]00)?%?)?).{0,60}?Bs\\.?\\s*${numPattern}`, 'i'),
+    new RegExp(`\\bI\\.?V\\.?A\\.?\\s*(?:16(?:[.,]00)?%?)?\\s*[:=]?\\s*${numPattern}`, 'i')
+  ];
+  for (const reg of ivaPatterns) {
+    const m = cleanText.match(reg);
+    if (m && m[1]) {
+      const v = parseMonto(m[1]);
+      if (v > 0) { ivaBs = v; break; }
+    }
+  }
+
+  // D. Validación matemática cruzada (evita tomar un monto de ítem o USD por error)
+  if (baseBs > 0 && ivaBs > 0 && totBs > 0) {
+    const suma = Number((baseBs + ivaBs).toFixed(2));
+    if (Math.abs(suma - totBs) > 5.0) {
+      // Si Base e IVA cuadran al 16% exacto, confiar en Base + IVA sobre un Total mal leído por OCR
+      const ratioIva = ivaBs / baseBs;
+      if (ratioIva >= 0.155 && ratioIva <= 0.165) {
+        totBs = suma;
+      } else if (totBs > baseBs && Math.abs((totBs - baseBs) / baseBs - 0.16) <= 0.01) {
+        ivaBs = Number((totBs - baseBs).toFixed(2));
+      }
+    }
+  } else if (totBs > 0 && baseBs === 0 && ivaBs === 0) {
     baseBs = Number((totBs / 1.16).toFixed(2));
     ivaBs = Number((totBs - baseBs).toFixed(2));
   } else if (totBs > 0 && baseBs > 0 && ivaBs === 0) {
-    ivaBs = Number((totBs - baseBs).toFixed(2));
+    if (totBs > baseBs) ivaBs = Number((totBs - baseBs).toFixed(2));
   } else if (totBs > 0 && baseBs === 0 && ivaBs > 0) {
-    baseBs = Number((totBs - ivaBs).toFixed(2));
+    if (totBs > ivaBs) baseBs = Number((totBs - ivaBs).toFixed(2));
   } else if (baseBs > 0 && totBs === 0) {
     if (ivaBs === 0) ivaBs = Number((baseBs * 0.16).toFixed(2));
     totBs = Number((baseBs + ivaBs).toFixed(2));
   }
 
-  // Contravalor en Dólares ($ USD)
+  // Contravalor referencial en Dólares ($ USD)
   if (totUsd === 0 && tasaBcvFactura > 0) {
     baseUsd = Number((baseBs / tasaBcvFactura).toFixed(2));
     totUsd = Number((totBs / tasaBcvFactura).toFixed(2));
   }
 
   // Comprobar cuadre matemático
-  const delta = Math.abs((baseBs + ivaBs) - totBs);
-  if (delta > 2.0 && totBs > 0) {
-    alertas.push(`⚠️ Revisar cuadre de totales: Base Bs. ${baseBs} + IVA Bs. ${ivaBs} ≠ Total Bs. ${totBs}`);
+  if (totBs <= 0) {
+    alertas.push('⚠️ Montos en Bs. no detectados automáticamente — verifica con el visor PDF.');
+  } else {
+    const delta = Math.abs((baseBs + ivaBs) - totBs);
+    if (delta > 2.0) {
+      alertas.push(`⚠️ Revisar cuadre de totales: Base Bs. ${baseBs.toFixed(2)} + IVA Bs. ${ivaBs.toFixed(2)} ≠ Total Bs. ${totBs.toFixed(2)}`);
+    }
+  }
+
+  if (!rifProveedor) {
+    alertas.push('⚠️ RIF del proveedor no detectado — verifica en el visor PDF.');
+  }
+
+  if (meta.origen === 'OCR') {
+    const confLabel = typeof meta.ocrConfidence === 'number' && meta.ocrConfidence > 0 ? ` (${meta.ocrConfidence}% confianza)` : '';
+    if (typeof meta.ocrConfidence === 'number' && meta.ocrConfidence < 65) {
+      alertas.unshift(`🔍 Lectura OCR parcial${confLabel} — revisa y confirma los montos con el visor PDF.`);
+    }
   }
 
   // 7. Clasificación Contable Sugerida
@@ -886,30 +1089,31 @@ function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, 
   let aplicaInventario = 1;
 
   const lowText = cleanText.toLowerCase();
-  const esMercanciaKws = ['repuesto', 'filtro', 'correa', 'pastilla', 'bomba', 'amortiguador', 'bujia', 'aceite', 'estopera', 'disco', 'rodamient', 'embrague', 'freno'];
-  const esActivoKws = ['computador', 'laptop', 'impresora', 'mueble', 'escritorio', 'silla', 'aire acondicionado', 'herramienta', 'taladro', 'estanteria'];
-  const esGastoKws = ['honorarios', 'asesoria', 'contable', 'legal', 'flete', 'transporte', 'servicio', 'alquiler', 'papeleria', 'mantenimiento', 'encomienda', 'suministro'];
+  const esMercanciaKws = ['repuesto', 'filtro', 'correa', 'pastilla', 'bomba', 'amortiguador', 'bujia', 'aceite', 'lubricant', 'estopera', 'disco', 'rodamient', 'embrague', 'freno', 'relay', 'halog', 'socate', 'autopart', 'switch', 'motor'];
+  const esActivoKws = ['computador', 'laptop', 'impresora', 'mueble', 'escritorio', 'silla', 'aire acondicionado', 'estanteria'];
+  const esGastoKws = ['honorarios', 'asesoria', 'contable', 'legal', 'flete', 'transporte', 'alquiler', 'papeleria', 'encomienda'];
 
-  if (esActivoKws.some(k => lowText.includes(k))) {
+  if (esMercanciaKws.some(k => lowText.includes(k))) {
+    tipoServicio = 'MERCANCIA_REPUESTOS';
+    aplicaInventario = 1;
+  } else if (esActivoKws.some(k => lowText.includes(k))) {
     tipoServicio = 'ACTIVO_FIJO_EQUIPOS';
     aplicaInventario = 0;
   } else if (esGastoKws.some(k => lowText.includes(k))) {
     tipoServicio = 'SERVICIOS_CONTABLES_Y_LEGALES';
     aplicaInventario = 0;
-  } else if (esMercanciaKws.some(k => lowText.includes(k))) {
-    tipoServicio = 'MERCANCIA_REPUESTOS';
-    aplicaInventario = 1;
   }
 
-  const estado = alertas.length === 0 ? 'LISTO' : 'ADVERTENCIA';
+  const camposCriticosOk = Boolean(rifProveedor && nroFactura && fechaEmision && totBs > 0);
+  const estado = (camposCriticosOk && alertas.length === 0) ? 'LISTO' : (camposCriticosOk ? 'ADVERTENCIA' : 'REVISAR');
 
   return {
-    id: `pdf-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+    id: `pdf-${Date.now()}-${paginaNum}-${Math.random().toString(36).substr(2, 6)}`,
     archivo_nombre: fileName,
     file: fileObject,
     pagina: paginaNum,
     total_paginas: totalPaginas,
-    periodo: fechaEmision.slice(0, 7) || periodoDefecto,
+    periodo: fechaEmision ? fechaEmision.slice(0, 7) : periodoDefecto,
     fecha: fechaEmision,
     rif: rifProveedor,
     razon_social: razonSocial,
@@ -918,7 +1122,7 @@ function analizarTextoFacturaSENIAT(text, fileName, fileObject, periodoDefecto, 
     tipo_servicio: tipoServicio,
     aplica_inventario: aplicaInventario,
     base_imponible_bs: baseBs,
-    alicuota: 0.16,
+    alicuota: 16.0,
     iva_bs: ivaBs,
     total_bs: totBs,
     base_imponible_divisa: baseUsd,
@@ -1459,8 +1663,8 @@ function obtenerUrlOArchivoPDF(f) {
   if (name.includes('oct26_2') || nroFact === '006734') {
     return '/docs/Compras_DG67_OCT26_2.pdf';
   }
-  // Caso 3: Lote Escaneado 11 Páginas Octubre 2026
-  if (name.includes('oct26') || f.total_paginas === 11 || (f.pagina && f.pagina >= 1 && f.pagina <= 11)) {
+  // Caso 3: Lote Escaneado Octubre 2026 (solo si el nombre corresponde explícitamente a OCT26, jamás por cantidad de páginas)
+  if (name.includes('oct26')) {
     return '/docs/Compras_DG67_OCT26.pdf';
   }
 
