@@ -18,10 +18,11 @@ REGLAS ESTRICTAS:
 3. N° de Factura: conserva ceros a la izquierda y prefijos (ej. "006734", "006872", "000070", "00078092", "F0033897", "00231", "00004593").
 4. N° de Control: conserva el formato (ej. "00-099896", "00-282797", "00-000070"). En tickets de máquina fiscal (ej. Grupo Matute / Bematech), usa el número de "COO" (ej. "013125", "013365").
 5. Fecha de emisión: devuelve en formato YYYY-MM-DD (ej. "2026-11-12"). IGNORA fechas de vencimiento, imprenta autorizada o providencias SENIAT.
-6. MONTOS SIEMPRE EN BOLÍVARES (Bs.):
+6. MONTOS SIEMPRE EN BOLÍVARES (Bs.) — FORMATO NUMÉRICO VENEZOLANO ESTRICTO:
+   - En Venezuela el PUNTO (.) es separador de MILES y la COMA (,) es separador DECIMAL. Ejemplo: "201.366,82" es 201366.82 (DOSCIENTOS UN MIL), JAMÁS 201.37. "154.208,98" es 154208.98.
    - Si la factura tiene montos en USD y en Bs. (facturas duales como SamyMotors), extrae EXCLUSIVAMENTE los montos en BOLÍVARES (Bs.) para base_imponible_bs, exento_bs, iva_bs y total_bs.
-   - Si la factura muestra solo montos en USD y una tasa BCV, multiplica por esa tasa para devolver los montos en Bs. y coloca la tasa en tasa_bcv.
-   - Usa punto decimal estándar JSON (ej. 154208.98, nunca formato texto con comas).
+   - CHEQUEO DE ESCALA OBLIGATORIO: si la factura muestra Tasa BCV (ej. 918,77) y Total USD (ej. 254,24), el Total en Bs. DEBE estar cerca de USD × Tasa BCV (ej. ~233.588 Bs., NUNCA 233.58!). Si un monto en Bs. parece 1000 veces menor, corrige los miles.
+   - Usa punto decimal estándar JSON (ej. 201366.82, sin separador de miles).
    - Verifica mentalmente que base_imponible_bs + exento_bs + iva_bs ≈ total_bs y que iva_bs ≈ base_imponible_bs * 0.16.
 7. Clasificación contable:
    - Si son repuestos, autopartes, lubricantes, aceites, bombillos, switches, filtros, mercancía para reventa -> tipo_servicio = "MERCANCIA_REPUESTOS" y aplica_inventario = 1.
@@ -208,7 +209,12 @@ export async function extraerFacturaConGeminiVision({ imageBase64, mimeType = 'i
       const bodyText = await res.text();
       if (!res.ok) {
         lastError = `Gemini (${model}) HTTP ${res.status}: ${bodyText.slice(0, 220)}`;
-        // Si es clave inválida (400/401/403), no reintentar otro modelo
+        // Si es 429 (límite de solicitudes por minuto), esperar breve pausa y probar siguiente modelo
+        if (res.status === 429) {
+          await new Promise(r => setTimeout(r, 1500));
+          continue;
+        }
+        // Si es clave inválida (401/403), no reintentar otro modelo
         if (res.status === 401 || res.status === 403) break;
         continue;
       }

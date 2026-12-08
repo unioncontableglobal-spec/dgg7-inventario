@@ -396,9 +396,9 @@ async function procesarArchivosPDFMasivos(fileList) {
       try {
         const { pdf, paginas, totalPages } = await extraerPaginasDeArchivoPDF(file);
 
-        // MODO 1 (ÓPTIMO): IA Visión Gemini activa -> procesa 3 páginas en paralelo en ~2s cada una
+        // MODO 1 (ÓPTIMO): IA Visión Gemini activa -> procesa 2 páginas en paralelo para evitar límites 429
         if (iaVisionActiva) {
-          const CONCURRENCIA = 3;
+          const CONCURRENCIA = 2;
           const resultadosPaginas = new Array(paginas.length);
           let completadas = 0;
 
