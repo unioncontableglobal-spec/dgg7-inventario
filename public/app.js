@@ -10660,6 +10660,39 @@ async function guardarTasasBcvConfig(e) {
   }
 }
 
+async function sincronizarTasaBcvOficialUI(forzar = true) {
+  const btn = document.getElementById('btn-sync-bcv-oficial');
+  const prevHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span>⏳ Consultando BCV...</span>';
+  }
+  try {
+    const res = await fetch('/api/tasas-bcv/sincronizar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forzar: Boolean(forzar), usuario: 'ADMIN_DG67' })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'No se pudo obtener la tasa oficial BCV');
+    }
+    const inpTasa = document.getElementById('daily-bcv-input');
+    const inpFecha = document.getElementById('daily-bcv-fecha-input');
+    if (inpTasa && data.tasa_bcv) inpTasa.value = Number(data.tasa_bcv).toFixed(4);
+    if (inpFecha && data.fecha) inpFecha.value = data.fecha;
+    showToast(data.mensaje || `✅ Tasa BCV oficial aplicada: Bs. ${Number(data.tasa_bcv).toFixed(4)}`, 'success');
+    if (typeof loadDashboard === 'function') await loadDashboard();
+  } catch (err) {
+    showToast(err.message || 'Error consultando tasa oficial BCV', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml || '<span>🔄 BCV Oficial</span>';
+    }
+  }
+}
+
 async function guardarTasaBcvDiaria(e) {
   if (e && e.preventDefault) e.preventDefault();
   const inputTasa = document.getElementById('daily-bcv-input');

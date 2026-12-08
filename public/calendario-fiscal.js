@@ -605,6 +605,30 @@
     }
   }
 
+  async function autoSincronizarBcvHoy() {
+    try {
+      const resp = await fetch('/api/tasas-bcv/sincronizar?auto=1', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.ok && data.tasa_bcv) {
+        state.parametros_fiscales.tasa_bcv_vigente = data.tasa_bcv;
+        state.parametros_fiscales.fecha_tasa_bcv = data.fecha;
+        if (data.actualizada) {
+          const inpTasa = document.getElementById('daily-bcv-input');
+          const inpFecha = document.getElementById('daily-bcv-fecha-input');
+          if (inpTasa) inpTasa.value = Number(data.tasa_bcv).toFixed(4);
+          if (inpFecha && data.fecha) inpFecha.value = data.fecha;
+          if (typeof global.loadDashboard === 'function') global.loadDashboard();
+          if (typeof global.showToast === 'function') {
+            global.showToast(`🔄 Tasa BCV actualizada automáticamente (${data.fecha}): Bs. ${Number(data.tasa_bcv).toFixed(4)}`, 'success');
+          }
+        }
+      }
+    } catch (_) {
+      // Silencioso si no hay conexión externa; mantiene la última tasa vigente en BD
+    }
+  }
+
   /**
    * Sincroniza con GET /api/fiscal/calendario (auto-apertura + cierres pendientes + BCV).
    */
@@ -639,6 +663,7 @@
 
     hydratarTodosLosSelects();
     renderizarBarraYAlertas();
+    autoSincronizarBcvHoy();
 
     for (const fn of state.listeners) {
       try { fn(state); } catch (_) {}

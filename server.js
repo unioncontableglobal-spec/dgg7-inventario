@@ -50,6 +50,7 @@ import {
   getPeriodoActivoCaracas,
   getFechaActivaCaracas
 } from './functions/lib/calendario_fiscal.js';
+import { sincronizarTasaBcvDiaria } from './functions/lib/bcv_sync.js';
 
 dotenv.config();
 
@@ -209,7 +210,7 @@ function isOperadorBlockedRouteNode(reqPath, method) {
   ) return true;
   if (reqPath.startsWith('/api/cruce/')) return true;
   if (reqPath.startsWith('/api/islr/')) return true;
-  if (reqPath === '/api/tasas-bcv/diaria' || reqPath === '/api/tasas-bcv/revalorizar-cierre') return true;
+  if (reqPath === '/api/tasas-bcv/diaria' || reqPath === '/api/tasas-bcv/sincronizar' || reqPath === '/api/tasas-bcv/revalorizar-cierre') return true;
   if (reqPath === '/api/reportes/libro-inventario-seniat' || reqPath === '/api/reportes/mes-a-mes') return true;
   if (reqPath.startsWith('/api/export/libro-')) return true;
   if (
@@ -4824,6 +4825,18 @@ app.get('/api/tasas-bcv', async (req, res) => {
 });
 
 // Endpoint para Actualización Rápida Diaria de Tasa Oficial BCV con Histórico Intradía
+app.all('/api/tasas-bcv/sincronizar', async (req, res) => {
+  try {
+    const forzar = req.method === 'POST' || req.query.forzar === '1' || req.body?.forzar === true;
+    const usuario = req.body?.usuario || (forzar ? 'ADMIN_DG67' : 'AUTO_BCV_DIARIO');
+    const resultado = await sincronizarTasaBcvDiaria(db, { forzar, usuario });
+    res.status(resultado.ok ? 200 : 422).json(resultado);
+  } catch (error) {
+    console.error('Error sincronizando tasa BCV oficial:', error);
+    res.status(502).json({ ok: false, error: error.message });
+  }
+});
+
 app.post('/api/tasas-bcv/diaria', async (req, res) => {
   try {
     const { tasa_bcv, fecha, moneda = 'USD', usuario = 'ADMIN_DG67' } = req.body || {};

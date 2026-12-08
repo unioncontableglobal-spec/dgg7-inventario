@@ -40,6 +40,7 @@ import {
   getPeriodoActivoCaracas,
   getFechaActivaCaracas
 } from '../lib/calendario_fiscal.js';
+import { sincronizarTasaBcvDiaria } from '../lib/bcv_sync.js';
 
 const TURSO_URL = 'libsql://inventario-dg67-unioncontableglobal-spec.aws-us-east-1.turso.io';
 const TURSO_AUTH_TOKEN = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTI3NzEzNTEsImlkIjoiMDFhMTY5N2YtYTAwMS03MjNlLWI5NTYtNWExYjA0Yjk2OGI5Iiwia2lkIjoiUVl1M2JpWWk5QUZtZXY4TmZod0x4Z0FDMG9RQ0VGNXBfemt5MmxMZHdkVSIsInJpZCI6ImM4YzJkOTQzLTFmMjctNDBkYi1iNTk1LTI1OTAyNGRkYzUzOSJ9.kYMvoWFHgysur-aq2okfAawMCpTmjCa8wld7JH9kkN9esWS9sZSRNMU0RfnUABAr9mq_WHBw2_ps2LueRoH-Aw';
@@ -153,7 +154,7 @@ function isOperadorBlockedRoute(path, method) {
   ) return true;
   if (path.startsWith('/api/cruce/')) return true;
   if (path.startsWith('/api/islr/')) return true;
-  if (path === '/api/tasas-bcv/diaria' || path === '/api/tasas-bcv/revalorizar-cierre') return true;
+  if (path === '/api/tasas-bcv/diaria' || path === '/api/tasas-bcv/sincronizar' || path === '/api/tasas-bcv/revalorizar-cierre') return true;
   if (path === '/api/reportes/libro-inventario-seniat' || path === '/api/reportes/mes-a-mes') return true;
   if (path.startsWith('/api/export/libro-')) return true;
   if (
@@ -1721,6 +1722,18 @@ export async function onRequest(context) {
         tasa_activa: tasaActiva,
         historico_hoy: histRes.rows || []
       });
+    }
+
+    if (path === '/api/tasas-bcv/sincronizar' && (method === 'GET' || method === 'POST')) {
+      try {
+        const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
+        const forzar = method === 'POST' || url.searchParams.get('forzar') === '1' || body?.forzar === true;
+        const usuario = body?.usuario || (forzar ? 'ADMIN_DG67' : 'AUTO_BCV_DIARIO');
+        const resultado = await sincronizarTasaBcvDiaria(db, { forzar, usuario });
+        return jsonResponse(resultado, resultado.ok ? 200 : 422);
+      } catch (err) {
+        return jsonResponse({ ok: false, error: err?.message || 'Error consultando tasa BCV oficial' }, 502);
+      }
     }
 
     if (path === '/api/tasas-bcv/diaria' && method === 'POST') {
