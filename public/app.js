@@ -1158,6 +1158,15 @@ async function fetchConReintento(url, options = {}, maxReintentos = 3, esperaMs 
         await new Promise(r => setTimeout(r, esperaMs * intento));
         continue;
       }
+      // Blindar res.json() para evitar "Unexpected end of JSON input" ante cortes de red o respuestas vacías
+      const origJson = res.json.bind(res);
+      res.json = async () => {
+        try {
+          return await safeParseJson(res);
+        } catch (e) {
+          return await origJson();
+        }
+      };
       return res;
     } catch (err) {
       ultimoError = err;
