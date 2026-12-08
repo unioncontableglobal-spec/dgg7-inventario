@@ -3985,7 +3985,7 @@ export async function onRequest(context) {
       return jsonResponse({
         ok: true,
         vision_activa: Boolean(apiKey && String(apiKey).trim()),
-        proveedor: 'Gemini 2.5 Flash Vision'
+        proveedor: 'Gemini 3.5 Flash Vision'
       });
     }
 

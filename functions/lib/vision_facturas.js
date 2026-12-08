@@ -7,7 +7,7 @@
  * Gemini Vision (REST nativo compatible con Cloudflare Pages y Node.js).
  */
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
 
 const PROMPT_FACTURA_SENIAT = `Eres un auditor contable y fiscal venezolano experto en normativa SENIAT (RLIVA Art. 75-76, Providencia 00071).
 Analiza la imagen de esta factura de compra en Venezuela y extrae los datos fiscales EXACTOS en formato JSON.
