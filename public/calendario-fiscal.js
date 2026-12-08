@@ -613,15 +613,15 @@
       if (data && data.ok && data.tasa_bcv) {
         state.parametros_fiscales.tasa_bcv_vigente = data.tasa_bcv;
         state.parametros_fiscales.fecha_tasa_bcv = data.fecha;
+        try {
+          localStorage.setItem('dg67_tasa_bcv_activa', JSON.stringify({ tasa_bcv: Number(data.tasa_bcv), fecha: data.fecha }));
+        } catch (_) {}
         if (data.actualizada) {
           const inpTasa = document.getElementById('daily-bcv-input');
           const inpFecha = document.getElementById('daily-bcv-fecha-input');
           if (inpTasa) inpTasa.value = Number(data.tasa_bcv).toFixed(4);
           if (inpFecha && data.fecha) inpFecha.value = data.fecha;
           if (typeof global.loadDashboard === 'function') global.loadDashboard();
-          if (typeof global.showToast === 'function') {
-            global.showToast(`🔄 Tasa BCV actualizada automáticamente (${data.fecha}): Bs. ${Number(data.tasa_bcv).toFixed(4)}`, 'success');
-          }
         }
       }
     } catch (_) {

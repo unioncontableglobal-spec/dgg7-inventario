@@ -10765,40 +10765,72 @@ async function guardarTasaBcvDiaria(e) {
 // MODAL FLOTANTE: TASA OFICIAL BCV DEL DÍA AL INGRESAR AL SISTEMA
 // ======================================================================
 
-function verificarAperturaModalTasaBcvDia() {
+async function verificarAperturaModalTasaBcvDia() {
   try {
     if (sessionStorage.getItem('dg67_bcv_modal_shown') === '1') return;
     sessionStorage.setItem('dg67_bcv_modal_shown', '1');
   } catch (e) {}
+
+  // Modo Inteligente: intentar sincronización automática con Tasa Oficial BCV antes de interrumpir con modal
+  try {
+    const res = await fetch('/api/tasas-bcv/sincronizar?auto=1', { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && data.ok && Number(data.tasa_bcv) > 0) {
+      const tasaNum = Number(data.tasa_bcv);
+      const fechaVig = data.fecha || getFechaActivaFiscal();
+      state.tasaActiva = { ...(state.tasaActiva || {}), tasa_bcv: tasaNum, fecha: fechaVig, origen: data.fuente || 'AUTO_BCV_DIARIO' };
+      try {
+        localStorage.setItem('dg67_tasa_bcv_activa', JSON.stringify({ tasa_bcv: tasaNum, fecha: fechaVig }));
+      } catch (_) {}
+
+      const inpTasa = document.getElementById('daily-bcv-input');
+      const inpFecha = document.getElementById('daily-bcv-fecha-input');
+      if (inpTasa) inpTasa.value = tasaNum.toFixed(4);
+      if (inpFecha) inpFecha.value = fechaVig;
+
+      const [yy, mm, dd] = String(fechaVig).split('-');
+      const fechaFmt = (yy && mm && dd) ? `${dd}/${mm}/${yy}` : fechaVig;
+      showToast(`✅ Tasa Oficial BCV vigente hoy (${fechaFmt}): Bs. ${tasaNum.toFixed(4)}`, 'success');
+
+      if (data.actualizada && typeof loadDashboard === 'function') {
+        loadDashboard();
+      }
+      return; // Tasa oficial al día: no interrumpir con modal
+    }
+  } catch (_) {
+    // Si falla la conexión al BCV, abrir el modal como respaldo manual
+  }
+
   abrirModalTasaBcvDia();
 }
 
 function abrirModalTasaBcvDia() {
   state.modalBcvAbierto = true;
-  const hoy = getHoyLocalISO();
+  const hoy = typeof getFechaActivaFiscal === 'function' ? getFechaActivaFiscal() : getHoyLocalISO();
   const fInput = document.getElementById('popup-tasa-fecha');
   const tInput = document.getElementById('popup-tasa-valor');
   if (fInput) fInput.value = hoy;
 
-  // 1. Priorizar tasa activa guardada en localStorage o en state para que nunca se reinicie al salir
+  // 1. Priorizar tasa activa oficial en vivo (BD / BCV sincronizada), luego localStorage
   let tasaActual = null;
-  try {
-    const rawCache = localStorage.getItem('dg67_tasa_bcv_activa');
-    if (rawCache) {
-      const parsed = JSON.parse(rawCache);
-      if (parsed && Number(parsed.tasa_bcv) > 0) {
-        tasaActual = Number(parsed.tasa_bcv);
-      }
-    }
-  } catch (e) {}
-
-  if (!tasaActual && state.tasaActiva && Number(state.tasaActiva.tasa_bcv) > 0) {
+  if (state.tasaActiva && Number(state.tasaActiva.tasa_bcv) > 0) {
     tasaActual = Number(state.tasaActiva.tasa_bcv);
+  }
+  if (!tasaActual) {
+    try {
+      const rawCache = localStorage.getItem('dg67_tasa_bcv_activa');
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache);
+        if (parsed && Number(parsed.tasa_bcv) > 0) {
+          tasaActual = Number(parsed.tasa_bcv);
+        }
+      }
+    } catch (e) {}
   }
   if (!tasaActual && state.tasasBcv && state.tasasBcv.length > 0) {
     tasaActual = Number(state.tasasBcv[state.tasasBcv.length - 1].tasa_bcv);
   }
-  if (!tasaActual) tasaActual = 894.89;
+  if (!tasaActual) tasaActual = 936.9604;
 
   if (tInput) tInput.value = Number(tasaActual).toFixed(4);
   actualizarPreviewTasaModal(tInput?.value || tasaActual);
