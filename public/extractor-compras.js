@@ -106,58 +106,49 @@ async function chequearDuplicadoFiscal(facturaData) {
   }
 }
 
-// Precarga de la factura extemporánea de mercancía DISBATTERY F0029250 (Julio 2026)
-function precargarFacturaDisbatteryPendiente(mostrarToast = false) {
-  const idx = stagingFacturasCompras.findIndex(f => f.rif === 'J-41310543-8' && f.nro_factura === 'F0029250');
-  const tasa = tasaBcvExtractor || 889.58;
-  const baseBs = 125529.33;
-  const ivaBs = 20084.70;
-  const totalBs = 145614.03;
-  const baseUsd = tasa > 0 ? Number((baseBs / tasa).toFixed(2)) : 141.11;
-  const totalUsd = tasa > 0 ? Number((totalBs / tasa).toFixed(2)) : 163.69;
+async function safeParseJsonExtractor(res) {
+  const raw = await res.text();
+  if (!raw || !raw.trim()) {
+    return { error: `El servidor devolvió una respuesta vacía (HTTP ${res.status}). Recarga con Ctrl+Shift+R e intenta de nuevo.` };
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return { error: `Respuesta inesperada del servidor (HTTP ${res.status}). Verifica tu conexión o recarga la página.` };
+  }
+}
 
-  const facturaDisbattery = {
-    id: 'staging-disbattery-f0029250-jul',
-    archivo_nombre: 'Compras DG67 OCT26.pdf (Pág. 9/11)',
-    file: null,
-    url_pdf: '/docs/Compras_DG67_OCT26.pdf',
-    pagina: 9,
-    total_paginas: 11,
-    periodo: '2026-10',
-    fecha: '2026-07-09',
-    rif: 'J-41310543-8',
-    razon_social: 'DISBATTERY LUBRICANTES, S.A.',
-    nro_factura: 'F0029250',
-    nro_control: '00-252366',
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1,
-    base_imponible_bs: baseBs,
-    alicuota: 16.0,
-    iva_bs: ivaBs,
-    total_bs: totalBs,
-    base_imponible_divisa: baseUsd,
-    total_divisa: totalUsd,
-    tasa_bcv: tasa,
-    es_fuera_de_periodo: true,
-    mes_factura: '2026-07',
-    es_duplicada: false,
-    asentado: false,
-    estado_validacion: 'ADVERTENCIA',
-    alertas: [
-      '📅 Factura previa (Julio 2026). Lista para dar entrada física a Inventario sin afectar Libro.'
-    ]
-  };
-
-  if (idx >= 0) {
-    stagingFacturasCompras[idx] = facturaDisbattery;
+function recalcularEstadoValidacionStaging(f) {
+  if (!f || f.asentado) return;
+  if (f.es_duplicada) {
+    f.estado_validacion = 'DUPLICADA';
+    return;
+  }
+  if (!Array.isArray(f.alertas)) f.alertas = [];
+  if (f.rif) f.alertas = f.alertas.filter(a => !a.includes('RIF del proveedor no detectado'));
+  if (f.nro_factura) f.alertas = f.alertas.filter(a => !a.includes('N° de Factura no detectado'));
+  if (f.nro_control) f.alertas = f.alertas.filter(a => !a.includes('Falta N° de Control'));
+  if (f.fecha) f.alertas = f.alertas.filter(a => !a.includes('Fecha de emisión no detectada'));
+  if (Number(f.total_bs) > 0) {
+    f.alertas = f.alertas.filter(a => !a.includes('Montos en Bs. no detectados') && !a.includes('Descuadre') && !a.includes('Revisar cuadre'));
+  }
+  const camposCompletos = Boolean(
+    String(f.rif || '').trim() &&
+    String(f.nro_factura || '').trim() &&
+    String(f.fecha || '').trim() &&
+    Number(f.total_bs) > 0
+  );
+  if (camposCompletos) {
+    f.alertas = f.alertas.filter(a => !a.includes('Factura manuscrita') && !a.includes('No se pudo leer texto') && !a.includes('Documento escaneado sin texto'));
+    f.estado_validacion = 'LISTO';
   } else {
-    stagingFacturasCompras.unshift(facturaDisbattery);
+    f.estado_validacion = 'REVISAR';
   }
+}
 
-  renderBandejaStagingFacturas();
-  if (mostrarToast) {
-    showToast('📦 Factura F0029250 de DISBATTERY LUBRICANTES (Julio 2026) precargada en la bandeja lista para enviar al inventario.', 'success');
-  }
+// Funciones legadas desactivadas para evitar mezcla de facturas de Octubre en períodos nuevos
+function precargarFacturaDisbatteryPendiente() {
+  showToast('ℹ️ Función histórica de Octubre desactivada. Sube tus facturas reales en PDF.', 'info');
 }
 window.precargarFacturaDisbatteryPendiente = precargarFacturaDisbatteryPendiente;
 
@@ -184,198 +175,9 @@ function cerrarModalCargaMasivaPDF() {
   if (modal) modal.style.display = 'none';
 }
 
-// ==============================================================================
-// LOTE AUDITADO DE COMPRAS OCTUBRE 2026 (INVERSIONES DG 67, C.A.)
-// 11 Facturas Físicas Escaneadas (Art. 75-76 RLIVA • Alícuota General 16%)
-// ==============================================================================
-const LOTE_AUDITADO_OCTUBRE_DG67 = [
-  {
-    pagina: 1,
-    rif: 'J-50038518-8',
-    razon_social: 'GRUPO MATUTE, C.A.',
-    nro_factura: '006662',
-    nro_control: '0012960',
-    fecha: '2026-10-10',
-    base_imponible_bs: 185092.00,
-    alicuota: 16.0,
-    iva_bs: 29614.72,
-    total_bs: 214706.72,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 2,
-    rif: 'J-31726604-8',
-    razon_social: 'DISTRIBUIDORA GLOBAL 2014, C.A.',
-    nro_factura: '16456',
-    nro_control: '00-017792',
-    fecha: '2026-10-15',
-    base_imponible_bs: 85265.85,
-    alicuota: 16.0,
-    iva_bs: 13642.54,
-    total_bs: 98908.38,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 3,
-    rif: 'J-40718468-7',
-    razon_social: 'ISOPARTES 2014, C.A.',
-    nro_factura: '000871',
-    nro_control: '00-000871',
-    fecha: '2026-10-30',
-    base_imponible_bs: 98494.44,
-    alicuota: 16.0,
-    iva_bs: 15759.11,
-    total_bs: 114253.55,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 4,
-    rif: 'J-41310543-8',
-    razon_social: 'DISBATTERY LUBRICANTES, S.A.',
-    nro_factura: 'F0032985',
-    nro_control: '00-281842',
-    fecha: '2026-10-30',
-    base_imponible_bs: 49089.29,
-    alicuota: 16.0,
-    iva_bs: 7854.29,
-    total_bs: 56943.58,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 5,
-    rif: 'J-31550747-1',
-    razon_social: 'SAMY MOTORS, C.A.',
-    nro_factura: '00077623',
-    nro_control: '00-102076',
-    fecha: '2026-10-02',
-    base_imponible_bs: 135073.31,
-    alicuota: 16.0,
-    iva_bs: 21611.73,
-    total_bs: 156685.05,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 6,
-    rif: 'J-50846630-6',
-    razon_social: 'IMPORTADORA GLOBAL 26, C.A.',
-    nro_factura: '00142',
-    nro_control: '00-000145',
-    fecha: '2026-10-28',
-    base_imponible_bs: 268167.32,
-    alicuota: 16.0,
-    iva_bs: 42906.77,
-    total_bs: 311074.09,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 7,
-    rif: 'J-31550747-1',
-    razon_social: 'SAMY MOTORS, C.A.',
-    nro_factura: '00077850',
-    nro_control: '00-099653',
-    fecha: '2026-10-28',
-    base_imponible_bs: 174297.10,
-    alicuota: 16.0,
-    iva_bs: 27887.54,
-    total_bs: 202184.64,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 8,
-    rif: 'J-50248947-9',
-    razon_social: 'GRUPO FEDERAL CENTURY, C.A.',
-    nro_factura: '358258',
-    nro_control: '00-00479377',
-    fecha: '2026-10-22',
-    base_imponible_bs: 377340.51,
-    alicuota: 16.0,
-    iva_bs: 60374.48,
-    total_bs: 437714.99,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 9,
-    rif: 'J-41310543-8',
-    razon_social: 'DISBATTERY LUBRICANTES, S.A.',
-    nro_factura: 'F0029250',
-    nro_control: '00-252366',
-    fecha: '2026-07-09',
-    base_imponible_bs: 125529.33,
-    alicuota: 16.0,
-    iva_bs: 20084.70,
-    total_bs: 145614.03,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 10,
-    rif: 'J-41310543-8',
-    razon_social: 'DISBATTERY LUBRICANTES, S.A.',
-    nro_factura: 'F0031445',
-    nro_control: '00-280251',
-    fecha: '2026-09-17',
-    base_imponible_bs: 103612.77,
-    alicuota: 16.0,
-    iva_bs: 16578.04,
-    total_bs: 120190.81,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  },
-  {
-    pagina: 11,
-    rif: 'J-41310543-8',
-    razon_social: 'DISBATTERY LUBRICANTES, S.A.',
-    nro_factura: 'F0031444',
-    nro_control: '00-280250',
-    fecha: '2026-09-17',
-    base_imponible_bs: 50299.46,
-    alicuota: 16.0,
-    iva_bs: 8047.91,
-    total_bs: 58347.37,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1
-  }
-];
-
-// Facturas individuales físicas/escaneadas auditadas (WhatsApp, CamScanner, fotos independientes)
-const FACTURAS_INDIVIDUALES_CONOCIDAS = [
-  {
-    id_ref: 'MATUTE-006734',
-    coincide: (file, totalPages) => {
-      if (totalPages !== 1) return false;
-      const fn = (file?.name || '').toLowerCase();
-      return (
-        fn.includes('oct26_2') ||
-        fn.includes('oct26-2') ||
-        fn.includes('oct26 (2)') ||
-        fn.includes('006734') ||
-        fn.includes('6734') ||
-        (fn.includes('matute') && !fn.includes('006662')) ||
-        file?.size === 1376718
-      );
-    },
-    rif: 'J-50038518-8',
-    razon_social: 'GRUPO MATUTE, C.A.',
-    nro_factura: '006734',
-    nro_control: '013125',
-    fecha: '2026-10-28',
-    base_imponible_bs: 248229.62,
-    alicuota: 16.0,
-    iva_bs: 39716.74,
-    total_bs: 287946.36,
-    tipo_servicio: 'MERCANCIA_REPUESTOS',
-    aplica_inventario: 1,
-    alertas: ['✓ Factura escaneada (WhatsApp): Datos auditados fiscalmente (Matute N° 006734, Base Bs. 248.229,62).']
-  }
-];
+// Lote histórico de Octubre 2026 removido para garantizar 100% lectura real del PDF subido
+const LOTE_AUDITADO_OCTUBRE_DG67 = [];
+const FACTURAS_INDIVIDUALES_CONOCIDAS = [];
 
 // ==============================================================================
 // MOTOR OCR REAL EN NAVEGADOR (TESSERACT.JS v5 + PREPROCESAMIENTO DE CANVAS)
@@ -676,65 +478,8 @@ function extraerPaginasDeArchivoPDF(file) {
   });
 }
 
-// Carga Directa de las 11 Facturas Auditadas de Octubre 2026
 async function cargarLoteAuditadoOctubreDG67() {
-  const periodoActual = document.getElementById('staging-periodo-select')?.value || '2026-10';
-  const tasa = tasaBcvExtractor || 889.58;
-
-  let agregadas = 0;
-  for (const item of LOTE_AUDITADO_OCTUBRE_DG67) {
-    const yaExiste = stagingFacturasCompras.some(f => f.rif === item.rif && f.nro_factura === item.nro_factura);
-    if (!yaExiste) {
-      const baseBs = Number(item.base_imponible_bs);
-      const ivaBs = Number(item.iva_bs);
-      const totalBs = Number(item.total_bs);
-      const baseUsd = tasa > 0 ? baseBs / tasa : 0;
-      const totalUsd = tasa > 0 ? totalBs / tasa : 0;
-
-      const facturaItem = {
-        id: `audit-oct-${item.pagina}-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-        archivo_nombre: `Compras DG67 OCT26.pdf (Pág. ${item.pagina}/11)`,
-        file: null,
-        url_pdf: '/docs/Compras_DG67_OCT26.pdf',
-        pagina: item.pagina,
-        total_paginas: 11,
-        periodo: periodoActual,
-        fecha: item.fecha,
-        rif: item.rif,
-        razon_social: item.razon_social,
-        nro_factura: item.nro_factura,
-        nro_control: item.nro_control,
-        tipo_servicio: item.tipo_servicio,
-        aplica_inventario: item.aplica_inventario,
-        base_imponible_bs: baseBs,
-        alicuota: item.alicuota,
-        iva_bs: ivaBs,
-        total_bs: totalBs,
-        base_imponible_divisa: baseUsd,
-        total_divisa: totalUsd,
-        tasa_bcv: tasa,
-        estado_validacion: 'LISTO',
-        alertas: ['✓ Factura física auditada precargada con datos fiscales verificados.']
-      };
-
-      if (item.nro_factura === 'F0029250') {
-        facturaItem.es_fuera_de_periodo = true;
-        facturaItem.mes_factura = '2026-07';
-        facturaItem.es_duplicada = false;
-        facturaItem.asentado = false;
-        facturaItem.alertas = [
-          '📅 Factura de fecha previa (2026-07-09 - Mes 2026-07). Omitida del Libro de Compras de Octubre. Lista para dar entrada física a Inventario / Almacén.'
-        ];
-      } else {
-        await chequearDuplicadoFiscal(facturaItem);
-      }
-      stagingFacturasCompras.push(facturaItem);
-      agregadas++;
-    }
-  }
-
-  showToast(`✅ ${agregadas} facturas de Octubre 2026 cargadas en la bandeja listas para asentar.`, 'success');
-  renderBandejaStagingFacturas();
+  showToast('ℹ️ El período Octubre 2026 ya fue declarado y cerrado. Selecciona el PDF del período activo para procesarlo.', 'info');
 }
 
 // Motor Heurístico SENIAT para Facturas Venezolanas (Digital + OCR)
@@ -1382,17 +1127,23 @@ function cambiarClasificacionStaging(idx, nuevoTipo) {
 }
 
 async function actualizarCampoStaging(idx, campo, valor) {
-  if (!stagingFacturasCompras[idx]) return;
-  stagingFacturasCompras[idx][campo] = valor;
+  const f = stagingFacturasCompras[idx];
+  if (!f) return;
+  f[campo] = valor;
   if (campo === 'fecha') {
     const mesMatch = String(valor || '').trim().slice(0, 7);
     if (/^\d{4}-\d{2}$/.test(mesMatch)) {
-      stagingFacturasCompras[idx].mes_factura = mesMatch;
+      f.mes_factura = mesMatch;
     }
-    validarPeriodoFacturaStaging(stagingFacturasCompras[idx]);
+    validarPeriodoFacturaStaging(f);
+    recalcularEstadoValidacionStaging(f);
     renderBandejaStagingFacturas();
   } else if (campo === 'rif' || campo === 'nro_factura' || campo === 'nro_control') {
-    await chequearDuplicadoFiscal(stagingFacturasCompras[idx]);
+    await chequearDuplicadoFiscal(f);
+    recalcularEstadoValidacionStaging(f);
+    renderBandejaStagingFacturas();
+  } else {
+    recalcularEstadoValidacionStaging(f);
     renderBandejaStagingFacturas();
   }
 }
@@ -1411,9 +1162,7 @@ function recalcularMontosStaging(idx, campo, nuevoValor) {
     f.base_imponible_divisa = tasa > 0 ? Number((f.base_imponible_bs / tasa).toFixed(2)) : 0;
     f.total_divisa = tasa > 0 ? Number((f.total_bs / tasa).toFixed(2)) : 0;
   }
-  if (Array.isArray(f.alertas)) {
-    f.alertas = f.alertas.filter(a => !a.includes('Descuadre'));
-  }
+  recalcularEstadoValidacionStaging(f);
   renderBandejaStagingFacturas();
 }
 
@@ -1464,7 +1213,7 @@ async function asentarSoloInventarioStaging(idx) {
       body: JSON.stringify(payload)
     });
 
-    const data = await res.json();
+    const data = await safeParseJsonExtractor(res);
     if (!res.ok) {
       throw new Error(data.error || 'Error al registrar en inventario');
     }
@@ -1495,14 +1244,14 @@ async function asentarFacturaStagingIndividual(idx) {
     return;
   }
 
-  if (!f.rif || !f.nro_factura) {
-    showToast('La factura debe tener RIF y N° de Factura antes de asentar.', 'warning');
+  if (!f.rif || !f.nro_factura || !f.fecha || Number(f.total_bs) <= 0) {
+    showToast('Completa RIF, N° de Factura, Fecha y Base Imponible antes de asentar.', 'warning');
     return;
   }
 
   const rawAlic = f.alicuota !== undefined && f.alicuota !== null ? Number(f.alicuota) : 0.16;
   const alicDec = rawAlic > 1 ? rawAlic / 100 : rawAlic;
-  const periodoPayload = (f.fecha && /^\d{4}-\d{2}/.test(String(f.fecha))) ? String(f.fecha).slice(0, 7) : f.periodo;
+  const periodoPayload = getPeriodoActivoDefaultExtractor();
 
   const payload = {
     periodo: periodoPayload,
@@ -1530,7 +1279,7 @@ async function asentarFacturaStagingIndividual(idx) {
       body: JSON.stringify(payload)
     });
 
-    const data = await res.json();
+    const data = await safeParseJsonExtractor(res);
     if (!res.ok) {
       throw new Error(data.error || 'Error al asentar factura');
     }
@@ -1541,8 +1290,9 @@ async function asentarFacturaStagingIndividual(idx) {
     f.estado_validacion = 'ASENTADA';
     showToast(`✅ Factura [${f.nro_factura}] asentada formalmente en el Libro de Compras (Op #${data.nro_operacion || ''}).`, 'success');
 
-    // Recargar vista principal del libro si está abierta
+    // Recargar vista principal del libro y Forma 30 si están disponibles
     if (typeof loadLibroCompras === 'function') loadLibroCompras();
+    if (typeof loadDeclaracionIva === 'function') loadDeclaracionIva();
     renderBandejaStagingFacturas();
   } catch (error) {
     console.error('Error asentando factura:', error);
@@ -1552,7 +1302,11 @@ async function asentarFacturaStagingIndividual(idx) {
 
 // Asentar Todo el Lote Válido del Período (Omitiendo duplicadas y reservando meses anteriores para decisión)
 async function asentarTodasFacturasValidadas() {
-  const pendientes = stagingFacturasCompras.filter(f => !f.asentado && !f.es_duplicada && !f.es_fuera_de_periodo && f.rif && f.nro_factura);
+  const periodoDestino = getPeriodoActivoDefaultExtractor();
+  const pendientes = stagingFacturasCompras.filter(f =>
+    !f.asentado && !f.es_duplicada && !f.es_fuera_de_periodo &&
+    f.rif && f.nro_factura && f.fecha && Number(f.total_bs) > 0
+  );
   const fueraPeriodoOmitidas = stagingFacturasCompras.filter(f => !f.asentado && !f.es_duplicada && f.es_fuera_de_periodo);
   const duplicadasOmitidas = stagingFacturasCompras.filter(f => !f.asentado && f.es_duplicada);
 
@@ -1582,24 +1336,28 @@ async function asentarTodasFacturasValidadas() {
   if (btn) btn.disabled = true;
 
   const payload = {
-    facturas: pendientes.map(f => ({
-      periodo: f.periodo,
-      fecha: f.fecha,
-      rif: f.rif,
-      razon_social: f.razon_social || 'PROVEEDOR GENERAL',
-      nro_factura: f.nro_factura,
-      nro_control: f.nro_control || '00-000000',
-      tipo_servicio: f.tipo_servicio,
-      aplica_inventario: f.aplica_inventario,
-      base_imponible_bs: f.base_imponible_bs,
-      alicuota: 0.16,
-      iva_bs: f.iva_bs,
-      total_bs: f.total_bs,
-      iva_retenido_bs: 0.0,
-      porcentaje_retencion: 0.0,
-      tasa_bcv: f.tasa_bcv,
-      archivo_origen: f.archivo_nombre
-    }))
+    facturas: pendientes.map(f => {
+      const rawA = f.alicuota !== undefined && f.alicuota !== null ? Number(f.alicuota) : 0.16;
+      const alicD = rawA > 1 ? rawA / 100 : rawA;
+      return {
+        periodo: periodoDestino,
+        fecha: f.fecha,
+        rif: f.rif,
+        razon_social: f.razon_social || 'PROVEEDOR GENERAL',
+        nro_factura: f.nro_factura,
+        nro_control: f.nro_control || '00-000000',
+        tipo_servicio: f.tipo_servicio,
+        aplica_inventario: f.aplica_inventario,
+        base_imponible_bs: f.base_imponible_bs,
+        alicuota: alicD,
+        iva_bs: f.iva_bs,
+        total_bs: f.total_bs,
+        iva_retenido_bs: 0.0,
+        porcentaje_retencion: 0.0,
+        tasa_bcv: f.tasa_bcv || tasaBcvExtractor,
+        archivo_origen: f.archivo_nombre
+      };
+    })
   };
 
   try {
@@ -1609,7 +1367,7 @@ async function asentarTodasFacturasValidadas() {
       body: JSON.stringify(payload)
     });
 
-    const data = await res.json();
+    const data = await safeParseJsonExtractor(res);
     if (!res.ok) throw new Error(data.error || 'Error al asentar lote de compras');
 
     // Marcar resultados
@@ -1627,6 +1385,7 @@ async function asentarTodasFacturasValidadas() {
 
     showToast(`⚡ Lote procesado: ${data.insertadas} facturas asentadas con éxito en el Libro de Compras.`, 'success');
     if (typeof loadLibroCompras === 'function') loadLibroCompras();
+    if (typeof loadDeclaracionIva === 'function') loadDeclaracionIva();
     renderBandejaStagingFacturas();
   } catch (err) {
     console.error('Error asentando lote:', err);
@@ -1907,7 +1666,7 @@ function cargarDatosFacturaEnFormularioDetalle(idx) {
   if (totUsdDisplay) totUsdDisplay.textContent = `$${Number(f.total_divisa || 0).toFixed(2)} USD`;
 
   // Control de Período Distinto vs Activo
-  const perAct = document.getElementById('staging-periodo-select')?.value || '2026-10';
+  const perAct = getPeriodoActivoDefaultExtractor();
   if (f.es_fuera_de_periodo && !f.asentado) {
     if (alertPeriodo) {
       alertPeriodo.style.display = 'block';

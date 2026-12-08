@@ -5928,7 +5928,7 @@
                 Carga Masiva y Extractor Inteligente de Facturas (PDF)
               </h3>
               <span style="background: rgba(56, 189, 248, 0.25); color: #bae6fd; border: 1px solid #38bdf8; font-size: 0.70rem; padding: 2px 8px; border-radius: 4px; font-weight: 800;">
-                SENIAT Art. 75-76 RLIVA • PA SNAT/2026/00093
+                SENIAT Art. 75-76 RLIVA • OCR Óptico v4.1
               </span>
             </div>
             <div style="font-size: 0.76rem; color: #e0f2fe; margin-top: 2px;">
@@ -5970,12 +5970,6 @@
             <input type="file" id="input-files-carga-masiva-pdf" multiple accept="application/pdf,.pdf" style="display: none;" onchange="procesarArchivosPDFMasivos(this.files)">
             <button type="button" class="btn btn-primary" onclick="document.getElementById('input-files-carga-masiva-pdf').click()" style="display: flex; align-items: center; gap: 5px; font-weight: 700; font-size: 0.82rem; padding: 7px 14px;">
               <span>📁 Seleccionar Facturas PDF</span>
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="precargarFacturaDisbatteryPendiente(true)" style="font-size: 0.76rem; padding: 6px 10px;" title="Cargar factura pendiente F0029250 de Disbattery (Julio 2026) solo para inventario">
-              <span>📦 F0029250 (Pendiente)</span>
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="cargarLoteAuditadoOctubreDG67()" style="font-size: 0.76rem; padding: 6px 10px;" title="Cargar las 11 facturas auditadas de Octubre 2026">
-              <span>📋 Lote Octubre (11 Fact.)</span>
             </button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="limpiarBandejaStaging()" title="Limpiar bandeja" style="font-size: 0.78rem; padding: 6px 10px;">
               🗑️ Vaciar
@@ -6289,8 +6283,8 @@
   <div id="toast-container" class="toast-container"></div>
 
   <script src="calendario-fiscal.js?v=20261208_v1"></script>
-  <script src="extractor-compras.js?v=20261208_ocr_v4"></script>
-  <script src="app.js?v=20261208_v1"></script>
+  <script src="extractor-compras.js?v=20261208_ocr_v41"></script>
+  <script src="app.js?v=20261208_v41"></script>
 </body>
 
 </html>

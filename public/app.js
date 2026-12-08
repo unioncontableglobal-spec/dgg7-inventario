@@ -906,6 +906,18 @@ async function loadTasasBcvPeriodo() {
   }
 }
 
+async function safeParseJson(res) {
+  const raw = await res.text();
+  if (!raw || !raw.trim()) {
+    return { error: `El servidor devolvió una respuesta vacía (HTTP ${res.status}). Recarga con Ctrl+Shift+R e intenta nuevamente.` };
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return { error: `Respuesta inesperada del servidor (HTTP ${res.status}). Verifica tu conexión o recarga con Ctrl+Shift+R.` };
+  }
+}
+
 function getTasaBcvPorFechaOPeriodo(fechaOPeriodo) {
   const per = String(fechaOPeriodo || '').slice(0, 7);
   const found = (state.tasasBcv || []).find(t => t.periodo === per);
@@ -7039,7 +7051,7 @@ async function guardarNuevaVenta(e) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     });
-    const result = await res.json();
+    const result = await safeParseJson(res);
     if (!res.ok) throw new Error(result.error || 'Error al guardar venta');
 
     closeModal('modal-nueva-venta');
