@@ -3,6 +3,7 @@ import {
   conciliarReporteZ, 
   conciliarTodosReportesZ, 
   conciliarVentaIndividual, 
+  extraerNumeroFactura,
   getResumenCruceDobleVia,
   getProximaFacturaZ,
   getCruceComprasEntradas,
@@ -33,6 +34,12 @@ import {
   getMesAMesCompat,
   mapItemsArt177ExportRows
 } from '../lib/libro_art177.js';
+import {
+  asegurarCalendarioFiscal,
+  esPeriodoSoloLectura,
+  getPeriodoActivoCaracas,
+  getFechaActivaCaracas
+} from '../lib/calendario_fiscal.js';
 
 const TURSO_URL = 'libsql://inventario-dg67-unioncontableglobal-spec.aws-us-east-1.turso.io';
 const TURSO_AUTH_TOKEN = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTI3NzEzNTEsImlkIjoiMDFhMTY5N2YtYTAwMS03MjNlLWI5NTYtNWExYjA0Yjk2OGI5Iiwia2lkIjoiUVl1M2JpWWk5QUZtZXY4TmZod0x4Z0FDMG9RQ0VGNXBfemt5MmxMZHdkVSIsInJpZCI6ImM4YzJkOTQzLTFmMjctNDBkYi1iNTk1LTI1OTAyNGRkYzUzOSJ9.kYMvoWFHgysur-aq2okfAawMCpTmjCa8wld7JH9kkN9esWS9sZSRNMU0RfnUABAr9mq_WHBw2_ps2LueRoH-Aw';
@@ -280,19 +287,7 @@ async function recalculateDeclaracionIva(periodo, db) {
 }
 
 async function isPeriodoDeclarado(periodo, db) {
-  if (!periodo) return false;
-  try {
-    const res = await db.execute({
-      sql: "SELECT estatus FROM declaraciones_iva WHERE periodo = ? LIMIT 1",
-      args: [periodo]
-    });
-    if (res.rows && res.rows.length > 0) {
-      return res.rows[0].estatus === 'DECLARADO';
-    }
-  } catch (e) {
-    console.error('Error verificando estatus de período declarado:', e);
-  }
-  return periodo <= '2026-09';
+  return esPeriodoSoloLectura(periodo, db);
 }
 
 const corsHeaders = {
@@ -1321,7 +1316,7 @@ export async function onRequest(context) {
 
     // ACTA OFICIAL DE CONSTATACIÓN FÍSICA Y AJUSTE DE INVENTARIO (Art. 177 RISLR / Art. 27 LISLR / PA 00093)
     if (path === '/api/auditoria/acta-oficial' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
 
       const [empRes, tasasRes, prodRes, movsRes] = await Promise.all([
         db.execute("SELECT * FROM empresas WHERE id = 1"),
@@ -1510,7 +1505,7 @@ export async function onRequest(context) {
     // ESTATUS, CIERRE Y REAPERTURA DE TOMA FÍSICA
     // ----------------------------------------------------
     if (path === '/api/auditoria/toma-fisica/estatus' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
       await db.execute(`
         CREATE TABLE IF NOT EXISTS actas_toma_fisica (
           periodo TEXT PRIMARY KEY,
@@ -1573,7 +1568,7 @@ export async function onRequest(context) {
 
     if (path === '/api/auditoria/toma-fisica/apertura' && method === 'POST') {
       const body = await request.json();
-      const periodo = body?.periodo || '2026-10';
+      const periodo = body?.periodo || getPeriodoActivoCaracas();
       const numActaFinal = body?.numero_acta || body?.numero || `ACTA-INV-${periodo.replace('-', '')}-01`;
       const fechaCorteFinal = body?.fecha_corte || body?.fecha || new Date().toLocaleDateString('en-CA');
       const tasaBcvFinal = Number(body?.tasa_bcv) > 0 ? Number(body.tasa_bcv) : 889.58;
@@ -1612,7 +1607,7 @@ export async function onRequest(context) {
 
     if (path === '/api/auditoria/toma-fisica/cerrar' && method === 'POST') {
       const body = await request.json();
-      const periodo = body?.periodo || '2026-10';
+      const periodo = body?.periodo || getPeriodoActivoCaracas();
       const prevRes = await db.execute({ sql: "SELECT numero_acta, tasa_bcv FROM actas_toma_fisica WHERE periodo = ? LIMIT 1", args: [periodo] }).catch(() => ({ rows: [] }));
       const prevRow = prevRes.rows[0] || {};
       const numero_acta = body?.numero_acta || prevRow.numero_acta || `ACTA-INV-${periodo.replace('-', '')}-01`;
@@ -1660,7 +1655,7 @@ export async function onRequest(context) {
 
     if (path === '/api/auditoria/toma-fisica/reabrir' && method === 'POST') {
       const body = await request.json();
-      const { periodo = '2026-10' } = body || {};
+      const { periodo = getPeriodoActivoCaracas() } = body || {};
       await db.execute({
         sql: `UPDATE actas_toma_fisica SET estatus = 'ABIERTA', updated_at = datetime('now', 'localtime') WHERE periodo = ?`,
         args: [periodo]
@@ -1712,7 +1707,7 @@ export async function onRequest(context) {
             periodo: latestTasa.periodo,
             moneda: latestTasa.moneda || 'USD',
             origen: 'CIERRE_MES'
-          } : { tasa_bcv: 889.58, fecha: '2026-10-30', periodo: '2026-10', moneda: 'USD', origen: 'DEFAULT' });
+          } : { tasa_bcv: 889.58, fecha: getFechaActivaCaracas(), periodo: getPeriodoActivoCaracas(), moneda: 'USD', origen: 'DEFAULT' });
 
       const fechaFiltro = tasaActiva.fecha || new Date().toISOString().split('T')[0];
       const histRes = await db.execute({
@@ -2187,7 +2182,7 @@ export async function onRequest(context) {
 
       // CAMPOS OBLIGATORIOS PARA OPERACIONES PRE-LIBRO (Entradas y Ventas registradas en almacén antes de llegar a Libros Fiscales)
       const esCompraFiscal = (tipo === 'ENTRADA_COMPRA' && !subUpper.includes('AJUSTE'));
-      const esVentaFiscalPre = (tipo === 'SALIDA_VENTA' && subUpper === 'VENTA');
+      const esVentaFiscalPre = (tipo === 'SALIDA_VENTA' && ['VENTA', 'NORMAL', ''].includes(subUpper));
       if (esCompraFiscal) {
         if (!proveedor_id || !parseInt(proveedor_id, 10)) {
           return jsonResponse({ error: 'Campo obligatorio: seleccione el Proveedor Fiscal antes de registrar la entrada.' }, 400);
@@ -2332,7 +2327,7 @@ export async function onRequest(context) {
       }
 
       // VALIDACIÓN ANTI-DUPLICADOS PARA SALIDAS (Global para facturas de VENTA fiscal; por fecha+subtipo para salidas internas)
-      const esVentaFiscal = (tipo === 'SALIDA_VENTA' && subUpper === 'VENTA');
+      const esVentaFiscal = (tipo === 'SALIDA_VENTA' && ['VENTA', 'NORMAL', ''].includes(subUpper));
       if (tipo === 'SALIDA_VENTA') {
         if (esVentaFiscal) {
           const dupVta = await db.execute({
@@ -2598,13 +2593,21 @@ export async function onRequest(context) {
       if (tipo === 'SALIDA_VENTA') {
         if (esVentaFiscal) {
           const zId = resolvedLvId || (body.libro_ventas_id ? parseInt(body.libro_ventas_id, 10) : null);
+          const matchFactNumW = String(numero_documento || '').match(/(\d+)(?!.*\d)/);
+          const numFactExtractW = matchFactNumW ? parseInt(matchFactNumW[1], 10) : null;
           if (zId) {
             await db.execute({
-              sql: "UPDATE movimientos SET libro_ventas_id = ?, estatus_conciliacion = 'CONCILIADO' WHERE id = ?",
-              args: [zId, movimientoId]
+              sql: "UPDATE movimientos SET libro_ventas_id = ?, numero_factura_numerico = COALESCE(numero_factura_numerico, ?), estatus_conciliacion = 'CONCILIADO' WHERE id = ?",
+              args: [zId, numFactExtractW, movimientoId]
             });
             resultadoCruce = await conciliarReporteZ(zId, db);
           } else {
+            if (numFactExtractW) {
+              await db.execute({
+                sql: "UPDATE movimientos SET numero_factura_numerico = COALESCE(numero_factura_numerico, ?) WHERE id = ?",
+                args: [numFactExtractW, movimientoId]
+              }).catch(() => {});
+            }
             resultadoCruce = await conciliarVentaIndividual(movimientoId, db);
           }
         } else {
@@ -2652,7 +2655,7 @@ export async function onRequest(context) {
     // CRUCE DE INFORMACIÓN DE DOBLE VÍA (DG67 ↔ UCG)
     // ----------------------------------------------------
     if (path === '/api/cruce/doble-via' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
       const resumen = await getResumenCruceDobleVia(periodo, db);
       return jsonResponse(resumen);
     }
@@ -2665,14 +2668,14 @@ export async function onRequest(context) {
     }
 
     if (path === '/api/fiscal/cruce-compras-entradas' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
       const resultado = await getCruceComprasEntradas(periodo, db);
       return jsonResponse(resultado);
     }
 
     if (path === '/api/cruce/ejecutar' && method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      const periodo = body.periodo || '2026-10';
+      const periodo = body.periodo || getPeriodoActivoCaracas();
       const resumen = await getResumenCruceDobleVia(periodo, db);
       return jsonResponse({ success: true, resumen });
     }
@@ -2792,9 +2795,75 @@ export async function onRequest(context) {
     }
 
     if (path === '/api/fiscal/cruce-ventas-salidas' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
       const cruce = await getCruceVentasSalidas(periodo, db);
       return jsonResponse(cruce);
+    }
+
+    const matchCorregirSalida = path.match(/^\/api\/fiscal\/salidas\/(\d+)\/corregir-factura$/);
+    if (matchCorregirSalida && method === 'POST') {
+      const movId = parseInt(matchCorregirSalida[1], 10);
+      const body = await request.json().catch(() => ({}));
+      const docClean = String(body.numero_documento || '').trim();
+      if (!docClean) {
+        return jsonResponse({ error: 'Debe indicar el número de factura / documento.' }, 400);
+      }
+
+      const movRes = await db.execute({
+        sql: "SELECT id, fecha, tipo, subtipo, numero_documento, libro_ventas_id FROM movimientos WHERE id = ? AND tipo = 'SALIDA_VENTA' LIMIT 1",
+        args: [movId]
+      });
+      if (movRes.rows.length === 0) {
+        return jsonResponse({ error: 'Salida de venta no encontrada.' }, 404);
+      }
+      const mov = movRes.rows[0];
+      const periodoOrigen = String(mov.fecha || '').slice(0, 7);
+      if (await esPeriodoSoloLectura(periodoOrigen, db)) {
+        return jsonResponse({ error: `🔒 Período ${periodoOrigen} declarado/cerrado (solo lectura). No se puede modificar.` }, 403);
+      }
+
+      const nuevaFecha = (body.fecha && /^\d{4}-\d{2}-\d{2}$/.test(String(body.fecha).trim())) ? String(body.fecha).trim() : mov.fecha;
+      const periodoDestino = String(nuevaFecha || '').slice(0, 7);
+      if (periodoDestino !== periodoOrigen && await esPeriodoSoloLectura(periodoDestino, db)) {
+        return jsonResponse({ error: `🔒 Período destino ${periodoDestino} declarado/cerrado (solo lectura).` }, 403);
+      }
+
+      const numExtract = extraerNumeroFactura(docClean);
+      const dupRes = await db.execute({
+        sql: `SELECT id, fecha, numero_documento FROM movimientos
+              WHERE id != ? AND tipo = 'SALIDA_VENTA'
+                AND COALESCE(UPPER(subtipo), 'VENTA') IN ('VENTA', 'NORMAL', '')
+                AND (UPPER(TRIM(numero_documento)) = UPPER(?) ${numExtract ? 'OR (numero_factura_numerico IS NOT NULL AND numero_factura_numerico = ?)' : ''})
+              LIMIT 1`,
+        args: numExtract ? [movId, docClean, numExtract] : [movId, docClean]
+      });
+      if (dupRes.rows.length > 0) {
+        return jsonResponse({
+          error: `Ya existe otra salida (#${dupRes.rows[0].id}, ${dupRes.rows[0].fecha}) con la factura ${dupRes.rows[0].numero_documento}.`
+        }, 409);
+      }
+
+      const prevZId = mov.libro_ventas_id ? Number(mov.libro_ventas_id) : null;
+      await db.execute({
+        sql: `UPDATE movimientos
+              SET numero_documento = ?, numero_factura_numerico = ?, fecha = ?, libro_ventas_id = NULL, estatus_conciliacion = 'PENDIENTE_UCG'
+              WHERE id = ?`,
+        args: [docClean, numExtract, nuevaFecha, movId]
+      });
+
+      if (prevZId) {
+        await conciliarReporteZ(prevZId, db).catch(() => {});
+      }
+      const resultadoCruce = await conciliarVentaIndividual(movId, db);
+
+      return jsonResponse({
+        success: true,
+        movimiento_id: movId,
+        numero_documento: docClean,
+        numero_factura_numerico: numExtract,
+        fecha: nuevaFecha,
+        resultado_cruce: resultadoCruce
+      });
     }
 
     if (path === '/api/fiscal/verificar-duplicado-compra' && method === 'GET') {
@@ -3726,7 +3795,7 @@ export async function onRequest(context) {
     // CONSULTA DINÁMICA DE DETALLE DE DECLARACIÓN IVA (SENIAT FORMA 30) POR PERÍODO
     if (path.startsWith('/api/fiscal/declaracion/') && method === 'GET') {
       const parts = path.split('/');
-      const periodo = parts[4] || '2026-10';
+      const periodo = parts[4] || getPeriodoActivoCaracas();
 
       const [ventasRes, comprasRes, declPrev, declActualRes] = await Promise.all([
         db.execute({
@@ -3879,7 +3948,13 @@ export async function onRequest(context) {
       });
     }
 
+    if (path === '/api/fiscal/calendario' && method === 'GET') {
+      const cal = await asegurarCalendarioFiscal(db);
+      return json(cal);
+    }
+
     if (path === '/api/fiscal/declaraciones-iva' && method === 'GET') {
+      await asegurarCalendarioFiscal(db);
       const res = await db.execute("SELECT * FROM declaraciones_iva ORDER BY periodo ASC");
       const rows = res.rows.map(r => ({ ...r }));
 
@@ -4007,7 +4082,7 @@ export async function onRequest(context) {
     }
 
     if (path === '/api/islr/proximo-numero' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
       const libroCompraId = url.searchParams.get('libro_compra_id');
       const nroFactura = url.searchParams.get('nro_factura');
       const rif = url.searchParams.get('rif');
@@ -4144,7 +4219,7 @@ export async function onRequest(context) {
         if (!realTasa) {
           const tasaPerRes = await db.execute({
             sql: "SELECT tasa_bcv FROM tasas_bcv_periodo WHERE periodo = ?",
-            args: [comp.periodo || '2026-10']
+            args: [comp.periodo || getPeriodoActivoCaracas()]
           }).catch(() => ({ rows: [] }));
           if (tasaPerRes.rows.length > 0 && Number(tasaPerRes.rows[0].tasa_bcv) > 100) {
             realTasa = Number(tasaPerRes.rows[0].tasa_bcv);
@@ -4189,7 +4264,7 @@ export async function onRequest(context) {
         detalles
       } = body;
 
-      const targetPeriodo = periodo || '2026-10';
+      const targetPeriodo = periodo || getPeriodoActivoCaracas();
       if (await isPeriodoDeclarado(targetPeriodo, db)) {
         return jsonResponse({
           error: `El período fiscal ${targetPeriodo} se encuentra DECLARADO y CERRADO formalmente ante el SENIAT (Forma 30). Las retenciones de ISLR correspondientes a este mes están cerradas y no admiten nuevas emisiones ni modificaciones.`
@@ -4295,7 +4370,7 @@ export async function onRequest(context) {
           }
         }
         if (!finalTasaBcv || finalTasaBcv <= 100) {
-          const tasaPer = await db.execute({ sql: "SELECT tasa_bcv FROM tasas_bcv_periodo WHERE periodo = ?", args: [periodo || '2026-10'] }).catch(() => ({ rows: [] }));
+          const tasaPer = await db.execute({ sql: "SELECT tasa_bcv FROM tasas_bcv_periodo WHERE periodo = ?", args: [periodo || getPeriodoActivoCaracas()] }).catch(() => ({ rows: [] }));
           if (tasaPer.rows.length > 0 && Number(tasaPer.rows[0].tasa_bcv) > 100) {
             finalTasaBcv = Number(tasaPer.rows[0].tasa_bcv);
           }
@@ -4381,7 +4456,7 @@ export async function onRequest(context) {
           `,
           args: [
             finalNroComp,
-            periodo || '2026-10',
+            periodo || getPeriodoActivoCaracas(),
             fecha_emision || defaultFecha,
             hora_emision || defaultHora,
             proveedor_id || null,
@@ -4424,7 +4499,7 @@ export async function onRequest(context) {
           `,
           args: [
             finalNroComp,
-            periodo || '2026-10',
+            periodo || getPeriodoActivoCaracas(),
             fecha_emision || defaultFecha,
             hora_emision || defaultHora,
             proveedor_id || null,
@@ -4556,8 +4631,8 @@ export async function onRequest(context) {
     }
 
     if (path === '/api/islr/xml-preview' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
-      const targetPeriodo = periodo === 'TODOS' ? '2026-10' : periodo;
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
+      const targetPeriodo = periodo === 'TODOS' ? getPeriodoActivoCaracas() : periodo;
       const [data, cerrado] = await Promise.all([
         obtenerDatosXmlISLR(db, targetPeriodo),
         isPeriodoDeclarado(targetPeriodo, db)
@@ -4570,9 +4645,9 @@ export async function onRequest(context) {
     }
 
     if (path === '/api/islr/export-xml' && method === 'GET') {
-      const periodo = url.searchParams.get('periodo') || '2026-10';
+      const periodo = url.searchParams.get('periodo') || getPeriodoActivoCaracas();
       const forzar = url.searchParams.get('forzar') === '1' || url.searchParams.get('forzar') === 'true';
-      const targetPeriodo = periodo === 'TODOS' ? '2026-10' : periodo;
+      const targetPeriodo = periodo === 'TODOS' ? getPeriodoActivoCaracas() : periodo;
       const data = await obtenerDatosXmlISLR(db, targetPeriodo);
       if (data.total_lineas === 0 || (!forzar && Array.isArray(data.errores_validacion) && data.errores_validacion.length > 0)) {
         return jsonResponse({
@@ -4595,7 +4670,7 @@ export async function onRequest(context) {
 
     if (path === '/api/islr/adecuar-codigos' && method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      const targetPeriodo = body.periodo || '2026-10';
+      const targetPeriodo = body.periodo || getPeriodoActivoCaracas();
       if (await isPeriodoDeclarado(targetPeriodo, db)) {
         return jsonResponse({
           error: `El período fiscal ${targetPeriodo} se encuentra DECLARADO y CERRADO formalmente ante el SENIAT (Forma 30). No se permite modificar comprobantes emitidos.`
@@ -4785,7 +4860,7 @@ export async function onRequest(context) {
 
     if (path === '/api/export/excel' && method === 'GET') {
       const fecha_corte = url.searchParams.get('fecha_corte');
-      const targetPeriodo = fecha_corte ? String(fecha_corte).slice(0, 7) : '2026-10';
+      const targetPeriodo = fecha_corte ? String(fecha_corte).slice(0, 7) : getPeriodoActivoCaracas();
       const tasaRes = await db.execute({
         sql: "SELECT tasa_bcv FROM tasas_bcv_periodo WHERE periodo = ?",
         args: [targetPeriodo]

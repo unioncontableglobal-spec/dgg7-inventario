@@ -3,6 +3,26 @@
  * Motor de Conciliación de Doble Vía (Cruce de Información DG67 ↔ UCG)
  * Compatible con @libsql/client (SQLite local y Turso Cloud)
  */
+import { getPeriodoActivoCaracas } from './calendario_fiscal.js';
+
+/**
+ * Extrae el número de factura correlativo de forma robusta.
+ * Si se provee [rangoDesde, rangoHasta], prioriza el número dentro de ese rango
+ * (evita confundir "FACT 00002600 - Z0317" con 317).
+ */
+export function extraerNumeroFactura(texto, rangoDesde = null, rangoHasta = null) {
+  if (texto === null || texto === undefined) return null;
+  const matches = String(texto).match(/\d+/g);
+  if (!matches || matches.length === 0) return null;
+  const nums = matches.map(m => parseInt(m, 10)).filter(n => Number.isFinite(n) && n > 0);
+  if (nums.length === 0) return null;
+
+  if (rangoDesde && rangoHasta) {
+    const enRango = nums.find(n => n >= rangoDesde && n <= rangoHasta);
+    if (enRango !== undefined) return enRango;
+  }
+  return nums[nums.length - 1];
+}
 
 export async function conciliarReporteZ(reporteZId, db) {
   const zRes = await db.execute({
@@ -25,28 +45,42 @@ export async function conciliarReporteZ(reporteZId, db) {
     esperados.push(n);
   }
 
-  // Buscar salidas de VENTA cargadas por DG67 estrictamente para la fecha fiscal del Reporte Z
+  // Buscar salidas de VENTA que correspondan a este Reporte Z:
+  // 1) Vinculadas explícitamente (libro_ventas_id = z.id)
+  // 2) Con correlativo numérico dentro del rango [desdeNum, hastaNum] (sin importar si se despacharon en fecha distinta)
+  // 3) En la misma fecha fiscal del Reporte Z o sin numero_factura_numerico aún extraído del mismo ejercicio
   const movsRes = await db.execute({
-    sql: `SELECT m.id, m.numero_documento, m.numero_factura_numerico, m.fecha,
+    sql: `SELECT m.id, m.numero_documento, m.numero_factura_numerico, m.fecha, m.libro_ventas_id,
                  COALESCE(SUM(NULLIF(md.total_linea_bs, 0)), SUM(md.cantidad * md.precio_unitario_bs), 0) AS total_bs
           FROM movimientos m
           LEFT JOIN movimiento_detalles md ON m.id = md.movimiento_id
           WHERE m.tipo = 'SALIDA_VENTA'
             AND COALESCE(UPPER(m.subtipo), 'VENTA') IN ('VENTA', 'NORMAL', '')
-            AND m.fecha = ?
+            AND (
+              m.libro_ventas_id = ?
+              OR (m.numero_factura_numerico IS NOT NULL AND m.numero_factura_numerico BETWEEN ? AND ?)
+              OR m.fecha = ?
+              OR (m.numero_factura_numerico IS NULL AND m.numero_documento IS NOT NULL AND substr(m.fecha, 1, 4) = substr(?, 1, 4))
+            )
           GROUP BY m.id`,
-    args: [z.fecha]
+    args: [z.id, desdeNum, hastaNum, z.fecha, z.fecha]
   });
 
   const cargadosNums = new Set();
   let totalCargadoBs = 0;
   const movIds = [];
+  const numsPorActualizar = [];
 
   for (const m of movsRes.rows) {
-    let num = m.numero_factura_numerico;
-    if (!num && m.numero_documento) {
-      const match = String(m.numero_documento).match(/(\d+)(?!.*\d)/);
-      if (match) num = parseInt(match[1], 10);
+    let num = m.numero_factura_numerico ? parseInt(m.numero_factura_numerico, 10) : null;
+    if (!num || num < desdeNum || num > hastaNum) {
+      const parsed = extraerNumeroFactura(m.numero_documento, desdeNum, hastaNum);
+      if (parsed && parsed >= desdeNum && parsed <= hastaNum) {
+        num = parsed;
+        if (m.numero_factura_numerico !== num) {
+          numsPorActualizar.push({ id: m.id, num });
+        }
+      }
     }
 
     if (num && num >= desdeNum && num <= hastaNum) {
@@ -54,6 +88,14 @@ export async function conciliarReporteZ(reporteZId, db) {
       totalCargadoBs += Number(m.total_bs) || 0;
       movIds.push(m.id);
     }
+  }
+
+  // Persistir numero_factura_numerico si faltaba en movimientos conciliados
+  for (const upd of numsPorActualizar) {
+    await db.execute({
+      sql: "UPDATE movimientos SET numero_factura_numerico = ? WHERE id = ?",
+      args: [upd.num, upd.id]
+    }).catch(() => {});
   }
 
   // Parsear facturas anuladas para excluirlas de faltantes
@@ -97,13 +139,13 @@ export async function conciliarReporteZ(reporteZId, db) {
     args: [estatus, faltantesStr, cargadosNums.size, totalCargadoBs, diffBs, obs, z.id]
   });
 
-  // Desvincular cualquier movimiento previo que apuntara a este Reporte Z pero ya no corresponda a su fecha o rango
+  // Desvincular únicamente movimientos que apuntaban a este Reporte Z pero ya no están en su rango correlativo
   if (movIds.length > 0) {
     const placeholders = movIds.map(() => '?').join(',');
     await db.execute({
       sql: `UPDATE movimientos SET libro_ventas_id = NULL, estatus_conciliacion = 'PENDIENTE_UCG' 
-            WHERE libro_ventas_id = ? AND (fecha != ? OR id NOT IN (${placeholders}))`,
-      args: [z.id, z.fecha, ...movIds]
+            WHERE libro_ventas_id = ? AND id NOT IN (${placeholders})`,
+      args: [z.id, ...movIds]
     });
   } else {
     await db.execute({
@@ -158,7 +200,7 @@ export async function conciliarTodosReportesZ(periodo, db) {
 
 export async function conciliarVentaIndividual(movimientoId, db) {
   const movRes = await db.execute({
-    sql: "SELECT id, fecha, subtipo, numero_documento, numero_factura_numerico FROM movimientos WHERE id = ? AND tipo = 'SALIDA_VENTA'",
+    sql: "SELECT id, fecha, subtipo, numero_documento, numero_factura_numerico, libro_ventas_id FROM movimientos WHERE id = ? AND tipo = 'SALIDA_VENTA'",
     args: [movimientoId]
   });
   if (movRes.rows.length === 0) return null;
@@ -171,11 +213,10 @@ export async function conciliarVentaIndividual(movimientoId, db) {
     return { movimiento_id: mov.id, estatus: 'NO_APLICA_INTERNO', mensaje: 'Salida interna no sujeta a Reporte Z' };
   }
 
-  let num = mov.numero_factura_numerico;
+  let num = mov.numero_factura_numerico ? parseInt(mov.numero_factura_numerico, 10) : null;
   if (!num && mov.numero_documento) {
-    const match = String(mov.numero_documento).match(/(\d+)(?!.*\d)/);
-    if (match) {
-      num = parseInt(match[1], 10);
+    num = extraerNumeroFactura(mov.numero_documento);
+    if (num) {
       await db.execute({
         sql: "UPDATE movimientos SET numero_factura_numerico = ? WHERE id = ?",
         args: [num, mov.id]
@@ -183,27 +224,40 @@ export async function conciliarVentaIndividual(movimientoId, db) {
     }
   }
 
-  // Buscar Reporte Z que cubra este número o fecha
+  if (mov.libro_ventas_id) {
+    return await conciliarReporteZ(mov.libro_ventas_id, db);
+  }
+
+  // Buscar Reporte Z que cubra este número (prioritario) o fecha
   const zRes = await db.execute({
     sql: "SELECT id, factura_desde, factura_hasta, fecha FROM libro_ventas WHERE fecha = ? OR (factura_desde IS NOT NULL AND factura_hasta IS NOT NULL)",
     args: [mov.fecha]
   });
 
   let matchingZId = null;
+  let fallbackDateZId = null;
   for (const z of zRes.rows) {
     const d = z.factura_desde ? parseInt(String(z.factura_desde).replace(/\D/g, ''), 10) : null;
     const h = z.factura_hasta ? parseInt(String(z.factura_hasta).replace(/\D/g, ''), 10) : null;
-    if (d && h && num && num >= d && num <= h) {
+    const numCandidato = (d && h) ? (extraerNumeroFactura(mov.numero_documento, d, h) || num) : num;
+    if (d && h && numCandidato && numCandidato >= d && numCandidato <= h) {
+      if (numCandidato !== num) {
+        await db.execute({
+          sql: "UPDATE movimientos SET numero_factura_numerico = ? WHERE id = ?",
+          args: [numCandidato, mov.id]
+        }).catch(() => {});
+      }
       matchingZId = z.id;
       break;
     }
-    if (z.fecha === mov.fecha) {
-      matchingZId = z.id;
+    if (z.fecha === mov.fecha && !fallbackDateZId) {
+      fallbackDateZId = z.id;
     }
   }
 
-  if (matchingZId) {
-    return await conciliarReporteZ(matchingZId, db);
+  const finalZId = matchingZId || fallbackDateZId;
+  if (finalZId) {
+    return await conciliarReporteZ(finalZId, db);
   } else {
     await db.execute({
       sql: "UPDATE movimientos SET estatus_conciliacion = 'PENDIENTE_UCG' WHERE id = ?",
@@ -694,7 +748,7 @@ export async function getCruceComprasEntradas(periodo, db) {
  * Consulta el estado de conciliación de ventas y salidas (Reportes Z Fiscales ↔ Salidas de Almacén)
  */
 export async function getCruceVentasSalidas(periodo, db) {
-  const targetPeriodo = periodo || '2026-10';
+  const targetPeriodo = periodo || getPeriodoActivoCaracas();
 
   // 1. Reportes Z
   let zSql = `
@@ -713,7 +767,50 @@ export async function getCruceVentasSalidas(periodo, db) {
     zArgs.push(targetPeriodo);
   }
   zSql += " ORDER BY fecha DESC, id DESC";
-  const zRes = await db.execute({ sql: zSql, args: zArgs });
+  let zRes = await db.execute({ sql: zSql, args: zArgs });
+
+  // Auto-sanación en vivo: verificar si alguna factura marcada como "faltante" ya tiene
+  // una SALIDA_VENTA registrada en movimientos (ej. despachada en otra fecha o con subtipo NORMAL)
+  const zAbiertos = (zRes.rows || []).filter(z => z.facturas_faltantes && z.estatus_conciliacion !== 'CONCILIADO');
+  if (zAbiertos.length > 0) {
+    const movSalRes = await db.execute(
+      `SELECT id, libro_ventas_id, numero_documento, numero_factura_numerico
+       FROM movimientos
+       WHERE tipo = 'SALIDA_VENTA' AND COALESCE(UPPER(subtipo), 'VENTA') IN ('VENTA', 'NORMAL', '')`
+    ).catch(() => ({ rows: [] }));
+
+    const movs = movSalRes.rows || [];
+    let huboReconciliacion = false;
+
+    for (const z of zAbiertos) {
+      const faltNums = String(z.facturas_faltantes || '')
+        .split(',')
+        .map(s => parseInt(s.replace(/\D/g, ''), 10))
+        .filter(n => Number.isFinite(n) && n > 0);
+      if (faltNums.length === 0) continue;
+
+      const d = z.factura_desde ? parseInt(String(z.factura_desde).replace(/\D/g, ''), 10) : null;
+      const h = z.factura_hasta ? parseInt(String(z.factura_hasta).replace(/\D/g, ''), 10) : null;
+
+      const yaExisteAlguna = movs.some(m => {
+        if (m.libro_ventas_id && Number(m.libro_ventas_id) === Number(z.id)) {
+          const n = m.numero_factura_numerico ? parseInt(m.numero_factura_numerico, 10) : extraerNumeroFactura(m.numero_documento, d, h);
+          if (n && faltNums.includes(n)) return true;
+        }
+        const n = m.numero_factura_numerico ? parseInt(m.numero_factura_numerico, 10) : extraerNumeroFactura(m.numero_documento, d, h);
+        return Boolean(n && faltNums.includes(n));
+      });
+
+      if (yaExisteAlguna) {
+        await conciliarReporteZ(z.id, db).catch(() => {});
+        huboReconciliacion = true;
+      }
+    }
+
+    if (huboReconciliacion) {
+      zRes = await db.execute({ sql: zSql, args: zArgs });
+    }
+  }
 
   const pendientesSalida = [];
   const conciliados = [];

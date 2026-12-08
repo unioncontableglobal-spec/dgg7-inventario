@@ -20,6 +20,34 @@ const state = {
 // --------------------------------------------------------------------------
 // UTILIDADES SEGURAS MULTI-NAVEGADOR (HTML Escape, Fechas Locales, Descargas)
 // --------------------------------------------------------------------------
+function getPeriodoActivoFiscal() {
+  if (window.CalendarioFiscal && typeof window.CalendarioFiscal.getPeriodoActivo === 'function') {
+    return window.CalendarioFiscal.getPeriodoActivo();
+  }
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getFechaActivaFiscal() {
+  if (window.CalendarioFiscal && typeof window.CalendarioFiscal.getFechaActiva === 'function') {
+    return window.CalendarioFiscal.getFechaActiva();
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getEtiquetaMesCierreDinamica(periodo) {
+  if (periodo === '2025-12') return 'Diciembre 2025 (Inventario Inicial Base)';
+  if (window.CalendarioFiscal) {
+    const info = window.CalendarioFiscal.getPeriodoInfo(periodo);
+    const nombre = window.CalendarioFiscal.formatearPeriodo(periodo, 'nombre');
+    if (info?.solo_lectura) return `${nombre} (Mes Declarado)`;
+    if (info?.es_actual) return `${nombre} (Mes Activo en Curso)`;
+    if (info?.es_pendiente_cierre) return `${nombre} (Pendiente de Cierre)`;
+    return nombre;
+  }
+  return periodo;
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -1218,7 +1246,7 @@ function renderDashboardMonthly(data) {
     const undsComp = Number(m.unidades_compradas || 0);
     const undsVent = Number(m.unidades_vendidas || 0);
     const cantFacs = Number(m.cant_compras || 0);
-    const labelMes = NOMBRES_MESES_CIERRE[m.periodo] || m.periodo;
+    const labelMes = getEtiquetaMesCierreDinamica(m.periodo);
 
     let subCompText = '';
     if (undsComp > 0) {
@@ -2158,7 +2186,7 @@ let tabCruceEntradasActivo = 'PENDIENTES';
 
 async function cargarPanelCruceEntradas() {
   const selPer = document.getElementById('filtro-cruce-entradas-periodo');
-  const periodo = selPer ? selPer.value : '2026-10';
+  const periodo = selPer ? selPer.value : getPeriodoActivoFiscal();
 
   try {
     const res = await fetch(`/api/fiscal/cruce-compras-entradas?periodo=${encodeURIComponent(periodo)}`);
@@ -2992,7 +3020,7 @@ async function handleMovementSubmit(event, tipo) {
 
   const subtipoUp = String(subtipo || '').toUpperCase();
   const esCompraFiscalUI = isEntrada && !subtipoUp.includes('AJUSTE');
-  const esVentaFiscalUI = !isEntrada && subtipoUp === 'VENTA';
+  const esVentaFiscalUI = !isEntrada && ['VENTA', 'NORMAL', ''].includes(subtipoUp);
 
   // CAMPOS OBLIGATORIOS PARA OPERACIONES PRE-LIBRO (antes de llegar a Libro de Compras / Ventas)
   if (!fecha) {
@@ -4466,7 +4494,7 @@ function filterComprasFiscalTable() {
 // SUBTAB 1 (CRUCE VENTAS): SISTEMA DE CONCILIACIÓN DE DOBLE VÍA (DG67 ↔ UCG)
 // ==========================================================================
 
-let cruceActivoPeriodo = '2026-10';
+let cruceActivoPeriodo = getPeriodoActivoFiscal();
 
 async function loadCruceDobleVia(periodo = cruceActivoPeriodo) {
   cruceActivoPeriodo = periodo;
@@ -5014,11 +5042,11 @@ function openModalNuevaCompra(modo = 'MERCANCIA') {
   if (badge) badge.style.display = 'none';
 
   const periodoActivo = document.getElementById('compras-periodo-select')?.value;
-  const targetPeriodo = (periodoActivo && periodoActivo !== 'TODOS') ? periodoActivo : '2026-10';
+  const targetPeriodo = (periodoActivo && periodoActivo !== 'TODOS') ? periodoActivo : getPeriodoActivoFiscal();
   document.getElementById('m-comp-periodo').value = targetPeriodo;
 
   const today = getHoyLocalISO();
-  const targetFecha = (targetPeriodo === '2026-10') ? '2026-10-15' : (targetPeriodo ? `${targetPeriodo}-15` : today);
+  const targetFecha = (targetPeriodo === getPeriodoActivoFiscal()) ? getFechaActivaFiscal() : (targetPeriodo ? `${targetPeriodo}-15` : today);
 
   document.getElementById('m-comp-fecha').value = targetFecha;
   if (document.getElementById('m-comp-fecha-recepcion')) {
@@ -5909,7 +5937,7 @@ async function eliminarFacturaCompra(id) {
 }
 
 async function exportarLibroComprasExcel() {
-  const periodo = document.getElementById('compras-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('compras-periodo-select')?.value || getPeriodoActivoFiscal();
   showToast('Generando Libro de Compras en Excel (Formato Oficial SENIAT)...', 'info');
 
   try {
@@ -5961,24 +5989,22 @@ async function exportarLibroComprasExcel() {
 }
 
 function getNombrePeriodoFormal(periodo) {
-  const map = {
-    '2026-01': 'ENERO 2026 (DESDE EL 01/01/2026 AL 31/01/2026)',
-    '2026-02': 'FEBRERO 2026 (DESDE EL 01/02/2026 AL 28/02/2026)',
-    '2026-03': 'MARZO 2026 (DESDE EL 01/03/2026 AL 31/03/2026)',
-    '2026-04': 'ABRIL 2026 (DESDE EL 01/04/2026 AL 30/04/2026)',
-    '2026-05': 'MAYO 2026 (DESDE EL 01/05/2026 AL 31/05/2026)',
-    '2026-06': 'JUNIO 2026 (DESDE EL 01/06/2026 AL 30/06/2026)',
-    '2026-07': 'JULIO 2026 (DESDE EL 01/07/2026 AL 31/07/2026)',
-    '2026-08': 'AGOSTO 2026 (DESDE EL 01/08/2026 AL 31/08/2026)',
-    '2026-09': 'SEPTIEMBRE 2026 (DESDE EL 01/09/2026 AL 30/09/2026)',
-    '2026-10': 'OCTUBRE 2026 (DESDE EL 01/10/2026 AL 31/10/2026)',
-    'TODOS': 'ACUMULADO EJERCICIO FISCAL 2026 (ENERO A OCTUBRE 2026)'
-  };
-  return map[periodo] || `PERÍODO IMPOSITIVO ${periodo}`;
+  if (periodo === 'TODOS') {
+    const activo = getPeriodoActivoFiscal();
+    const nombreActivo = window.CalendarioFiscal ? window.CalendarioFiscal.formatearPeriodo(activo, 'nombre').toUpperCase() : activo;
+    return `ACUMULADO FISCAL HISTÓRICO (ENERO 2026 A ${nombreActivo})`;
+  }
+  if (window.CalendarioFiscal && window.CalendarioFiscal.esPeriodoValido(periodo)) {
+    const nombre = window.CalendarioFiscal.formatearPeriodo(periodo, 'nombre').toUpperCase();
+    const ultimo = window.CalendarioFiscal.getUltimoDiaMes(periodo);
+    const [y, m, d] = ultimo.split('-');
+    return `${nombre} (DESDE EL 01/${m}/${y} AL ${d}/${m}/${y})`;
+  }
+  return `PERÍODO IMPOSITIVO ${periodo}`;
 }
 
 function imprimirLibroCompras() {
-  const periodo = document.getElementById('compras-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('compras-periodo-select')?.value || getPeriodoActivoFiscal();
   const compras = fiscalStateNew.compras || [];
   const decl = (fiscalStateNew.declaraciones || []).find(d => d.periodo === periodo) || {};
 
@@ -6336,7 +6362,7 @@ async function onCambioFechaVentaZ() {
   const badgeSugg = document.getElementById('m-vent-correlativo-sugerido');
 
   const fecha = fecInput?.value;
-  const periodo = perInput?.value || (fecha ? fecha.slice(0, 7) : '2026-10');
+  const periodo = perInput?.value || (fecha ? fecha.slice(0, 7) : getPeriodoActivoFiscal());
 
   if (!fecha) return;
 
@@ -7056,7 +7082,7 @@ let cruceSalidasDataCache = null;
 
 async function cargarPanelCruceSalidas() {
   const selPeriodo = document.getElementById('cruce-salidas-filtro-periodo');
-  const periodo = selPeriodo ? selPeriodo.value : '2026-10';
+  const periodo = selPeriodo ? selPeriodo.value : getPeriodoActivoFiscal();
 
   const tbodyPend = document.getElementById('tbody-cruce-salidas-pendientes');
   const tbodyConc = document.getElementById('tbody-cruce-salidas-conciliados');
@@ -7067,7 +7093,7 @@ async function cargarPanelCruceSalidas() {
   }
 
   try {
-    const res = await fetch(`/api/fiscal/cruce-ventas-salidas?periodo=${encodeURIComponent(periodo)}`);
+    const res = await fetch(`/api/fiscal/cruce-ventas-salidas?periodo=${encodeURIComponent(periodo)}`, { cache: 'no-store' });
     if (!res.ok) throw new Error('Error al consultar conciliación de salidas');
     const data = await res.json();
     cruceSalidasDataCache = data;
@@ -7137,7 +7163,15 @@ async function cargarPanelCruceSalidas() {
             <td class="font-mono" style="padding: 10px; text-align: right; color: #0284c7;">$${fmtUsd(m.total_usd)} USD</td>
             <td style="padding: 10px; font-size: 0.75rem; color: #64748b;">${m.observaciones || '-'}</td>
             <td style="padding: 10px; text-align: center;">
-              <span class="badge badge-warning" style="font-size: 0.72rem;">⚠️ Sin Reporte Z</span>
+              <div style="display:flex;flex-direction:column;align-items:center;gap:5px;">
+                <span class="badge badge-warning" style="font-size: 0.72rem;">⚠️ Sin Reporte Z</span>
+                <button type="button"
+                  onclick="abrirModalCorregirSalidaHuerfana(${Number(m.id)}, '${escapeHtml(m.numero_documento || '').replace(/'/g, "\\'")}', '${escapeHtml(m.fecha || '')}')"
+                  style="background:#0B2447;color:#fff;border:none;border-radius:6px;padding:3px 8px;font-size:0.7rem;font-weight:700;cursor:pointer;"
+                  title="Corregir error de tipeo en el N° de factura o fecha y re-vincular automáticamente con su Reporte Z">
+                  ✏️ Editar N° / Re-vincular Z
+                </button>
+              </div>
             </td>
           </tr>
         `).join('');
@@ -7151,12 +7185,89 @@ async function cargarPanelCruceSalidas() {
   }
 }
 
+function cerrarModalCorregirSalidaHuerfana() {
+  const m = document.getElementById('modal-corregir-salida-huerfana');
+  if (m) m.style.display = 'none';
+}
+
+function abrirModalCorregirSalidaHuerfana(movId, docActual, fechaActual) {
+  let modal = document.getElementById('modal-corregir-salida-huerfana');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'modal-corregir-salida-huerfana';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(11,36,71,0.58);display:flex;align-items:center;justify-content:center;padding:16px;';
+    modal.addEventListener('click', (e) => { if (e.target === modal) cerrarModalCorregirSalidaHuerfana(); });
+    document.body.appendChild(modal);
+  }
+  modal.style.display = 'flex';
+  modal.innerHTML = `
+    <div style="background:#fff;border-radius:14px;max-width:440px;width:100%;overflow:hidden;box-shadow:0 20px 45px rgba(11,36,71,0.28);border:1px solid #e2e8f0;">
+      <div style="background:#0B2447;color:#fff;padding:13px 16px;display:flex;align-items:center;justify-content:space-between;">
+        <div>
+          <div style="font-size:0.92rem;font-weight:800;">✏️ Editar N° Factura / Re-vincular Z</div>
+          <div style="font-size:0.72rem;color:#cbd5e1;">Movimiento #${movId} — Corrección sin anular ítems</div>
+        </div>
+        <button type="button" onclick="cerrarModalCorregirSalidaHuerfana()" style="background:transparent;border:none;color:#fff;font-size:1.1rem;cursor:pointer;">✕</button>
+      </div>
+      <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label style="display:block;font-size:0.76rem;font-weight:700;color:#0B2447;margin-bottom:4px;">N° Factura / Documento</label>
+          <input type="text" id="corr-salida-doc" class="form-control font-mono" value="${escapeHtml(docActual)}" placeholder="Ej. 00002511" style="width:100%;font-weight:700;">
+        </div>
+        <div>
+          <label style="display:block;font-size:0.76rem;font-weight:700;color:#0B2447;margin-bottom:4px;">Fecha Fiscal de Salida</label>
+          <input type="date" id="corr-salida-fecha" class="form-control font-mono" value="${escapeHtml(fechaActual)}" style="width:100%;">
+        </div>
+        <div style="font-size:0.74rem;color:#5A6577;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;">
+          Al guardar, el sistema actualizará el correlativo, verificará que no exista duplicado y re-conciliará automáticamente contra el Reporte Z correspondiente.
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:4px;">
+          <button type="button" onclick="cerrarModalCorregirSalidaHuerfana()" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:8px;padding:7px 12px;font-size:0.8rem;font-weight:700;cursor:pointer;">Cancelar</button>
+          <button type="button" id="btn-guardar-corr-salida" onclick="guardarCorreccionSalidaHuerfana(${movId})" style="background:#1D5B9E;color:#fff;border:none;border-radius:8px;padding:7px 14px;font-size:0.8rem;font-weight:700;cursor:pointer;">💾 Guardar y Re-vincular Z</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function guardarCorreccionSalidaHuerfana(movId) {
+  const doc = String(document.getElementById('corr-salida-doc')?.value || '').trim();
+  const fecha = String(document.getElementById('corr-salida-fecha')?.value || '').trim();
+  const btn = document.getElementById('btn-guardar-corr-salida');
+  if (!doc) {
+    showToast('Debe ingresar un número de factura válido.', 'error');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
+  try {
+    const res = await fetch(`/api/fiscal/salidas/${movId}/corregir-factura`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ numero_documento: doc, fecha })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'No se pudo corregir la factura');
+
+    cerrarModalCorregirSalidaHuerfana();
+    const st = data.resultado_cruce?.estatus || '';
+    if (st === 'CONCILIADO' || st === 'PENDIENTE_DG67' || st === 'DISCREPANCIA') {
+      showToast(`✅ Factura actualizada a "${doc}" y vinculada al Reporte Z (${st}).`, 'success');
+    } else {
+      showToast(`✅ Factura actualizada a "${doc}". Queda en espera de su Reporte Z.`, 'info');
+    }
+    await cargarPanelCruceSalidas();
+  } catch (err) {
+    showToast(err.message || 'Error al corregir factura', 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '💾 Guardar y Re-vincular Z'; }
+  }
+}
+
 function renderTablaCruceSalidasPendientes() {
   const tbodyPend = document.getElementById('tbody-cruce-salidas-pendientes');
   if (!tbodyPend || !cruceSalidasDataCache) return;
 
   const selPeriodo = document.getElementById('cruce-salidas-filtro-periodo');
-  const periodo = selPeriodo ? selPeriodo.value : '2026-10';
+  const periodo = selPeriodo ? selPeriodo.value : getPeriodoActivoFiscal();
   const qRaw = String(document.getElementById('cruce-salidas-filtro-buscar')?.value || '').trim().toLowerCase();
   const allPendientes = cruceSalidasDataCache.facturas_pendientes_salida || [];
 
@@ -7723,7 +7834,7 @@ async function eliminarVenta(id) {
 }
 
 async function exportarLibroVentasExcel() {
-  const periodo = document.getElementById('ventas-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('ventas-periodo-select')?.value || getPeriodoActivoFiscal();
   showToast('Generando Libro de Ventas en Excel (Formato Oficial SENIAT)...', 'info');
 
   try {
@@ -7774,7 +7885,7 @@ async function exportarLibroVentasExcel() {
 }
 
 function imprimirLibroVentas() {
-  const periodo = document.getElementById('ventas-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('ventas-periodo-select')?.value || getPeriodoActivoFiscal();
   const ventas = fiscalStateNew.ventas || [];
   const decl = (fiscalStateNew.declaraciones || []).find(d => d.periodo === periodo) || {};
 
@@ -7979,7 +8090,7 @@ function imprimirLibroVentas() {
 // 3. SUBMÓDULO: DECLARACIONES Y RESUMEN IVA FORMA 30
 // --------------------------------------------------------------------------
 async function loadDeclaracionDetalle() {
-  const periodo = document.getElementById('decl-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('decl-periodo-select')?.value || getPeriodoActivoFiscal();
   syncMonthPills('pills-decl-bar', periodo);
 
   try {
@@ -8130,7 +8241,7 @@ function seleccionarPeriodoDeclaracion(periodo) {
 }
 
 function irALibroDesdeForma30(tipoLibro, periodoParam) {
-  const periodo = periodoParam || document.getElementById('decl-periodo-select')?.value || '2026-10';
+  const periodo = periodoParam || document.getElementById('decl-periodo-select')?.value || getPeriodoActivoFiscal();
   if (tipoLibro === 'compras') {
     const sel = document.getElementById('compras-periodo-select');
     if (sel) sel.value = periodo;
@@ -8151,21 +8262,10 @@ function renderDeclaracionesHistorico(declaraciones) {
     return;
   }
 
-  const currentSelected = document.getElementById('decl-periodo-select')?.value || '2026-10';
-  const nombresMes = {
-    '2026-01': '01 - Enero 2026',
-    '2026-02': '02 - Febrero 2026',
-    '2026-03': '03 - Marzo 2026',
-    '2026-04': '04 - Abril 2026',
-    '2026-05': '05 - Mayo 2026',
-    '2026-06': '06 - Junio 2026',
-    '2026-07': '07 - Julio 2026',
-    '2026-08': '08 - Agosto 2026',
-    '2026-09': '09 - Septiembre 2026',
-    '2026-10': '10 - Octubre 2026',
-    '2026-11': '11 - Noviembre 2026',
-    '2026-12': '12 - Diciembre 2026'
-  };
+  const currentSelected = document.getElementById('decl-periodo-select')?.value || getPeriodoActivoFiscal();
+  const nombresMes = new Proxy({}, {
+    get: (_, prop) => (window.CalendarioFiscal ? window.CalendarioFiscal.formatearPeriodo(String(prop), 'largo') : String(prop))
+  });
 
   tbody.innerHTML = declaraciones.map(d => {
     const isEnProceso = d.estatus === 'EN_PROCESO';
@@ -8974,7 +9074,7 @@ async function openModalEmitirRetencionISLR() {
   if (btnEmitir) btnEmitir.textContent = '✅ Emitir y Ver Comprobante Oficial (PA SNAT/2026/00093)';
 
   const periodoActivo = document.getElementById('islr-periodo-select')?.value;
-  const targetPeriodo = (periodoActivo && periodoActivo !== 'TODOS') ? periodoActivo : '2026-10';
+  const targetPeriodo = (periodoActivo && periodoActivo !== 'TODOS') ? periodoActivo : getPeriodoActivoFiscal();
   document.getElementById('m-islr-periodo').value = targetPeriodo;
 
   const isCerrado = isPeriodoFiscalDeclarado(targetPeriodo);
@@ -9056,7 +9156,7 @@ async function openModalEmitirRetencionISLR() {
 
 async function actualizarProximoNumeroISLR() {
   const modalEl = document.getElementById('modal-emitir-islr');
-  const periodo = document.getElementById('m-islr-periodo')?.value || '2026-10';
+  const periodo = document.getElementById('m-islr-periodo')?.value || getPeriodoActivoFiscal();
   const elTasa = document.getElementById('m-islr-tasa-bcv');
   if (elTasa) {
     const tasaOficial = typeof getTasaBcvPorFechaOPeriodo === 'function' ? getTasaBcvPorFechaOPeriodo(periodo) : 880.12;
@@ -9202,7 +9302,7 @@ async function cargarFacturaDirectaEnModalISLR(f) {
   if (!f) return;
 
   const modalEl = document.getElementById('modal-emitir-islr');
-  const periodo = f.periodo || '2026-10';
+  const periodo = f.periodo || getPeriodoActivoFiscal();
   const perEl = document.getElementById('m-islr-periodo');
   if (perEl) perEl.value = periodo;
 
@@ -9619,7 +9719,7 @@ async function guardarComprobanteISLR(e) {
     detalles
   };
 
-  const periodoVal = document.getElementById('m-islr-periodo')?.value || '2026-10';
+  const periodoVal = document.getElementById('m-islr-periodo')?.value || getPeriodoActivoFiscal();
   if (isPeriodoFiscalDeclarado(periodoVal)) {
     showToast(`🔒 El período fiscal ${periodoVal} se encuentra DECLARADO y CERRADO formalmente ante el SENIAT (Forma 30). Las retenciones de este mes no admiten modificaciones.`, 'error');
     btn.disabled = false;
@@ -9731,8 +9831,8 @@ async function guardarConfigISLR(e) {
 }
 
 function exportarXMLSeniatISLR() {
-  const periodo = document.getElementById('islr-periodo-select')?.value || '2026-10';
-  const targetPeriodo = periodo === 'TODOS' ? '2026-10' : periodo;
+  const periodo = document.getElementById('islr-periodo-select')?.value || getPeriodoActivoFiscal();
+  const targetPeriodo = periodo === 'TODOS' ? getPeriodoActivoFiscal() : periodo;
   abrirModalXMLSeniatISLR(targetPeriodo);
 }
 window.exportarXMLSeniatISLR = exportarXMLSeniatISLR;
@@ -9741,8 +9841,8 @@ async function abrirModalXMLSeniatISLR(periodoOverride = null) {
   const selMain = document.getElementById('islr-periodo-select');
   const selModal = document.getElementById('m-xml-periodo-select');
 
-  const rawPeriodo = periodoOverride || (selMain?.value && selMain.value !== 'TODOS' ? selMain.value : '2026-10');
-  const targetPeriodo = rawPeriodo === 'TODOS' ? '2026-10' : rawPeriodo;
+  const rawPeriodo = periodoOverride || (selMain?.value && selMain.value !== 'TODOS' ? selMain.value : getPeriodoActivoFiscal());
+  const targetPeriodo = rawPeriodo === 'TODOS' ? getPeriodoActivoFiscal() : rawPeriodo;
 
   if (selModal) {
     const opts = selMain
@@ -9979,7 +10079,7 @@ window.adecuarCodigosXMLPeriodo = adecuarCodigosXMLPeriodo;
 
 function descargarArchivoXMLSeniat() {
   const dataActual = islrState.xmlPreview;
-  const periodo = dataActual?.periodo || document.getElementById('m-xml-periodo-select')?.value || '2026-10';
+  const periodo = dataActual?.periodo || document.getElementById('m-xml-periodo-select')?.value || getPeriodoActivoFiscal();
   if (dataActual && (!dataActual.total_lineas || dataActual.total_lineas === 0)) {
     showToast(`No existen comprobantes de retención emitidos en ${periodo} para exportar el XML.`, 'error');
     return;
@@ -10086,7 +10186,7 @@ async function verComprobanteISLRPDF(id) {
     const detalles = data.detalles || [];
     const cfg = data.config || islrState.config || {};
 
-    const [yr, mo] = String(r.periodo || '2026-10').split('-');
+    const [yr, mo] = String(r.periodo || getPeriodoActivoFiscal()).split('-');
     let tasa = Number(r.tasa_bcv || 0);
     if (!tasa || tasa <= 100) {
       if (detalles.length > 0 && Number(detalles[0].tasa_bcv) > 100) {
@@ -10339,19 +10439,9 @@ async function verComprobanteISLRPDF(id) {
 // ============================================================================
 // 15. MÓDULO DE TASAS OFICIALES BCV DE CIERRE MENSUAL Y REVALORIZACIÓN BIMONETARIA
 // ============================================================================
-const NOMBRES_MESES_CIERRE = {
-  '2025-12': 'Diciembre 2025 (Inventario Inicial Base)',
-  '2026-01': 'Enero 2026 (Mes Declarado)',
-  '2026-02': 'Febrero 2026 (Mes Declarado)',
-  '2026-03': 'Marzo 2026 (Mes Declarado)',
-  '2026-04': 'Abril 2026 (Mes Declarado)',
-  '2026-05': 'Mayo 2026 (Mes Declarado)',
-  '2026-06': 'Junio 2026 (Mes Declarado)',
-  '2026-07': 'Julio 2026 (Mes Declarado)',
-  '2026-08': 'Agosto 2026 (Mes Declarado)',
-  '2026-09': 'Septiembre 2026 (Mes Declarado)',
-  '2026-10': 'Octubre 2026 (Mes Activo en Curso)'
-};
+const NOMBRES_MESES_CIERRE = new Proxy({}, {
+  get: (_, prop) => getEtiquetaMesCierreDinamica(String(prop))
+});
 
 async function openModalTasasCierreBCV() {
   const modal = document.getElementById('modal-tasas-bcv');
@@ -10372,8 +10462,8 @@ async function openModalTasasCierreBCV() {
     if (selMetodo) selMetodo.value = state.metodoKardex;
 
     tbody.innerHTML = tasas.map((t, idx) => {
-      const label = NOMBRES_MESES_CIERRE[t.periodo] || t.periodo;
-      const isOct = t.periodo === '2026-10';
+      const label = getEtiquetaMesCierreDinamica(t.periodo);
+      const isOct = t.periodo === getPeriodoActivoFiscal();
       const numTasa = Number(t.tasa_bcv || 0);
       return `
         <tr data-periodo="${t.periodo}" style="${isOct ? 'background:#eff6ff;' : ''}">
@@ -10483,8 +10573,8 @@ async function loadConfiguracionTab() {
     }
 
     tbody.innerHTML = tasas.map(t => {
-      const label = NOMBRES_MESES_CIERRE[t.periodo] || t.periodo;
-      const isOct = t.periodo === '2026-10';
+      const label = getEtiquetaMesCierreDinamica(t.periodo);
+      const isOct = t.periodo === getPeriodoActivoFiscal();
       const numTasa = Number(t.tasa_bcv || 0);
       return `
         <tr data-periodo="${t.periodo}" style="${isOct ? 'background: #eff6ff; font-weight: 600;' : ''}">
@@ -12273,7 +12363,7 @@ async function descargarMatrizAuditoria() {
 // ==========================================================================
 
 async function cerrarDeclaracionPeriodo(periodoParam) {
-  const periodo = periodoParam || document.getElementById('decl-periodo-select')?.value || '2026-10';
+  const periodo = periodoParam || document.getElementById('decl-periodo-select')?.value || getPeriodoActivoFiscal();
 
   const confirmMsg = `¿Está seguro de finalizar y cerrar formalmente la Declaración Forma 30 de ${periodo} ante el SENIAT?\n\nAl marcar como DECLARADO:\n1. Los Libros de Compras y Ventas de ${periodo} quedarán cerrados y bloqueados en modo de sólo lectura.\n2. Los montos de la Forma 30 quedarán consolidados permanentemente.`;
 
@@ -12294,6 +12384,7 @@ async function cerrarDeclaracionPeriodo(periodoParam) {
 
     // Actualizar cache y recargar vistas
     await Promise.all([
+      window.CalendarioFiscal ? window.CalendarioFiscal.cargarDesdeAPI() : Promise.resolve(),
       loadDeclaracionDetalle(),
       loadLibroCompras(),
       loadLibroVentas()
@@ -12305,7 +12396,7 @@ async function cerrarDeclaracionPeriodo(periodoParam) {
 }
 
 async function reabrirDeclaracionPeriodo(periodoParam) {
-  const periodo = periodoParam || document.getElementById('decl-periodo-select')?.value || '2026-10';
+  const periodo = periodoParam || document.getElementById('decl-periodo-select')?.value || getPeriodoActivoFiscal();
 
   const confirmMsg = `¿Desea reabrir excepcionalmente el período fiscal ${periodo} para aplicar una rectificativa fiscal o corrección de comprobantes?`;
   if (!confirm(confirmMsg)) return;
@@ -12324,6 +12415,7 @@ async function reabrirDeclaracionPeriodo(periodoParam) {
     showToast(`🔓 Período fiscal ${periodo} reabierto en estado EN PROCESO.`, 'info');
 
     await Promise.all([
+      window.CalendarioFiscal ? window.CalendarioFiscal.cargarDesdeAPI() : Promise.resolve(),
       loadDeclaracionDetalle(),
       loadLibroCompras(),
       loadLibroVentas()
@@ -13566,7 +13658,7 @@ async function exportarReporteMensualInventarioTxt() {
 window.exportarReporteMensualInventarioTxt = exportarReporteMensualInventarioTxt;
 
 function exportarLibroComprasTxt() {
-  const periodo = document.getElementById('compras-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('compras-periodo-select')?.value || getPeriodoActivoFiscal();
   const compras = fiscalStateNew.compras || [];
   if (compras.length === 0) {
     showToast('No hay compras registradas en el período para exportar en TXT.', 'warning');
@@ -13597,7 +13689,7 @@ function exportarLibroComprasTxt() {
 window.exportarLibroComprasTxt = exportarLibroComprasTxt;
 
 function exportarLibroVentasTxt() {
-  const periodo = document.getElementById('ventas-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('ventas-periodo-select')?.value || getPeriodoActivoFiscal();
   const ventas = fiscalStateNew.ventas || [];
   if (ventas.length === 0) {
     showToast('No hay ventas registradas en el período para exportar en TXT.', 'warning');
@@ -13629,7 +13721,7 @@ function exportarLibroVentasTxt() {
 window.exportarLibroVentasTxt = exportarLibroVentasTxt;
 
 async function exportarRetencionesIslrTxt() {
-  const periodo = document.getElementById('islr-periodo-select')?.value || '2026-10';
+  const periodo = document.getElementById('islr-periodo-select')?.value || getPeriodoActivoFiscal();
   try {
     const res = await fetch(`/api/islr/export-excel-data?periodo=${encodeURIComponent(periodo)}`);
     const rows = await res.json();

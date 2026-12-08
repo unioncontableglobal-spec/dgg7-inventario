@@ -4,27 +4,26 @@
 // Método: Costo Promedio Ponderado Móvil (CPP) en Bolívares (VES) y Dólares ($ USD)
 // ==============================================================================
 
-const NOMBRES_MESES_2026 = {
-  '2025-12': 'Diciembre 2025 (Inventario Inicial)',
-  '2026-01': '01 - Enero 2026',
-  '2026-02': '02 - Febrero 2026',
-  '2026-03': '03 - Marzo 2026',
-  '2026-04': '04 - Abril 2026',
-  '2026-05': '05 - Mayo 2026',
-  '2026-06': '06 - Junio 2026',
-  '2026-07': '07 - Julio 2026',
-  '2026-08': '08 - Agosto 2026',
-  '2026-09': '09 - Septiembre 2026',
-  '2026-10': '10 - Octubre 2026',
-  '2026-11': '11 - Noviembre 2026',
-  '2026-12': '12 - Diciembre 2026'
-};
+import {
+  getPeriodoActivoCaracas,
+  generarRangoPeriodos,
+  formatearPeriodo,
+  getUltimoDiaMes,
+  roundDecimalExact
+} from './calendario_fiscal.js';
 
-const PERIODOS_2026_SERIE = [
-  '2025-12',
-  '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06',
-  '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'
-];
+function getNombrePeriodoArt177(per) {
+  if (per === '2025-12') return 'Diciembre 2025 (Inventario Inicial)';
+  return formatearPeriodo(per, 'largo');
+}
+
+function getSeriePeriodosDinamica(hastaPeriodo) {
+  const activo = getPeriodoActivoCaracas();
+  const limite = (hastaPeriodo && /^\d{4}-\d{2}$/.test(hastaPeriodo) && hastaPeriodo > activo)
+    ? hastaPeriodo
+    : activo;
+  return ['2025-12', ...generarRangoPeriodos('2026-01', limite)];
+}
 
 /**
  * Determina si un movimiento suma al inventario (Entrada) o resta (Salida).
@@ -47,40 +46,46 @@ export function esMovimientoEntrada(tipo, subtipo) {
 
 function getLastDayOfMonth(periodo) {
   if (periodo === '2025-12') return '2025-12-31';
-  const [y, m] = String(periodo).split('-').map(Number);
-  if (!y || !m) return `${periodo}-28`;
-  const lastDay = new Date(y, m, 0).getDate();
-  return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  return getUltimoDiaMes(periodo);
 }
 
 function r2(n) {
-  return Number((Number(n || 0)).toFixed(2));
+  return roundDecimalExact(n, 2);
 }
 
 /**
  * Calcula el Libro Oficial de Inventarios Art. 177 RISLR y la evolución mes a mes
- * consolidada (Diciembre 2025 + Enero a Diciembre 2026) usando CPP móvil cronológico.
+ * consolidada (Diciembre 2025 hasta el período activo infinito) usando CPP móvil cronológico.
  */
 export async function computeLibroInventarioArt177(db, {
-  periodo = 'ANUAL_2026',
+  periodo = '',
   desde = '',
   hasta = '',
   almacen = 'TODOS',
   categoria = 'TODAS'
 } = {}) {
-  let fechaInicio = '2026-01-01';
-  let fechaFin = '2026-12-31';
+  const periodoActivo = getPeriodoActivoCaracas();
+  const anioActivo = periodoActivo.slice(0, 4);
+  const periodoEfectivo = periodo || `ANUAL_${anioActivo}`;
+  let fechaInicio = `${anioActivo}-01-01`;
+  let fechaFin = `${anioActivo}-12-31`;
 
   if (desde && hasta) {
     fechaInicio = String(desde).slice(0, 10);
     fechaFin = String(hasta).slice(0, 10);
-  } else if (periodo === '2025-12') {
+  } else if (periodoEfectivo === '2025-12') {
     fechaInicio = '2025-12-31';
     fechaFin = '2025-12-31';
-  } else if (/^\d{4}-\d{2}$/.test(String(periodo))) {
-    fechaInicio = `${periodo}-01`;
-    fechaFin = getLastDayOfMonth(periodo);
+  } else if (/^ANUAL_(\d{4})$/.test(String(periodoEfectivo))) {
+    const yr = String(periodoEfectivo).match(/^ANUAL_(\d{4})$/)[1];
+    fechaInicio = `${yr}-01-01`;
+    fechaFin = `${yr}-12-31`;
+  } else if (/^\d{4}-\d{2}$/.test(String(periodoEfectivo))) {
+    fechaInicio = `${periodoEfectivo}-01`;
+    fechaFin = getLastDayOfMonth(periodoEfectivo);
   }
+
+  const periodosSerie = getSeriePeriodosDinamica(fechaFin.slice(0, 7));
 
   const prodArgs = [];
   let prodSql = `
@@ -112,7 +117,8 @@ export async function computeLibroInventarioArt177(db, {
   }
   prodSql += ` ORDER BY p.codigo ASC`;
 
-  const maxFechaConsulta = fechaFin > '2026-12-31' ? fechaFin : '2026-12-31';
+  const maxFechaSerie = getLastDayOfMonth(periodosSerie[periodosSerie.length - 1]);
+  const maxFechaConsulta = fechaFin > maxFechaSerie ? fechaFin : maxFechaSerie;
   const movsSql = `
     SELECT 
       md.producto_id,
@@ -167,13 +173,13 @@ export async function computeLibroInventarioArt177(db, {
     movsByProd.get(pid).push(m);
   }
 
-  // Inicializar cubetas mensuales consolidadas (2025-12 + 2026-01 .. 2026-12)
+  // Inicializar cubetas mensuales consolidadas dinámicas (2025-12 .. mes activo)
   const monthlyAcc = new Map();
-  for (const per of PERIODOS_2026_SERIE) {
+  for (const per of periodosSerie) {
     const tRate = tasasMap[per]?.tasa_bcv || latestTasa;
     monthlyAcc.set(per, {
       periodo: per,
-      nombre: NOMBRES_MESES_2026[per] || per,
+      nombre: getNombrePeriodoArt177(per),
       fecha_inicio: per === '2025-12' ? '2025-12-31' : `${per}-01`,
       fecha_corte: getLastDayOfMonth(per),
       tasa_bcv: tRate,
@@ -238,7 +244,7 @@ export async function computeLibroInventarioArt177(db, {
     let mValVes = 0;
     let movIdx = 0;
 
-    for (const per of PERIODOS_2026_SERIE) {
+    for (const per of periodosSerie) {
       const bucket = monthlyAcc.get(per);
       const endPer = bucket.fecha_corte;
       const isPerInicial = (per === '2025-12');
@@ -479,7 +485,7 @@ export async function computeLibroInventarioArt177(db, {
   });
 
   // Consolidado mensual (Enero a Diciembre 2026 + Diciembre 2025 Inicial)
-  const resumenMensual = PERIODOS_2026_SERIE.map(per => {
+  const resumenMensual = periodosSerie.map(per => {
     const b = monthlyAcc.get(per);
     return {
       periodo: b.periodo,
@@ -538,18 +544,20 @@ export async function computeLibroInventarioArt177(db, {
 
   for (const k of Object.keys(totales)) totales[k] = r2(totales[k]);
 
-  const mapLabels = {
-    'ANUAL_2026': 'Consolidado Ejercicio Fiscal 2026 (Enero a Diciembre)',
-    'HISTORICO': 'Histórico Completo (Dic 2025 - Dic 2026)',
-    ...NOMBRES_MESES_2026
-  };
-
-  const etiquetaPeriodo = (desde && hasta)
-    ? `Rango Auditado: ${desde} al ${hasta}`
-    : (mapLabels[periodo] || `Período Fiscal ${periodo}`);
+  let etiquetaPeriodo;
+  if (desde && hasta) {
+    etiquetaPeriodo = `Rango Auditado: ${desde} al ${hasta}`;
+  } else if (/^ANUAL_(\d{4})$/.test(String(periodoEfectivo))) {
+    const yr = String(periodoEfectivo).match(/^ANUAL_(\d{4})$/)[1];
+    etiquetaPeriodo = `Consolidado Ejercicio Fiscal ${yr} (Enero a Diciembre)`;
+  } else if (periodoEfectivo === 'HISTORICO') {
+    etiquetaPeriodo = `Histórico Completo (Dic 2025 - ${formatearPeriodo(periodoActivo, 'corto')})`;
+  } else {
+    etiquetaPeriodo = getNombrePeriodoArt177(periodoEfectivo) || `Período Fiscal ${periodoEfectivo}`;
+  }
 
   return {
-    periodo,
+    periodo: periodoEfectivo,
     etiquetaPeriodo,
     fechaInicio,
     fechaFin,
@@ -566,7 +574,8 @@ export async function computeLibroInventarioArt177(db, {
  * Formatea los datos del consolidado mensual manteniendo retrocompatibilidad con /api/reportes/mes-a-mes.
  */
 export async function getMesAMesCompat(db) {
-  const libro = await computeLibroInventarioArt177(db, { periodo: 'ANUAL_2026' });
+  const anioActivo = getPeriodoActivoCaracas().slice(0, 4);
+  const libro = await computeLibroInventarioArt177(db, { periodo: `ANUAL_${anioActivo}` });
   return libro.resumen_mensual.map(m => {
     const isIni = m.periodo === '2025-12';
     return {
